@@ -1,0 +1,66 @@
+<?xml version="1.0"?>
+<Preferences xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Right>false</Right>
+  <Size>1</Size>
+  <AutoHide>0</AutoHide>
+  <Hotkey>true</Hotkey>
+  <SideFrame>
+    <X>-1</X>
+    <Y>-1</Y>
+    <Width>0</Width>
+    <Height>0</Height>
+    <HideNames>false</HideNames>
+  </SideFrame>
+  <BottomFrame>
+    <X>0.12</X>
+    <Y>0.04</Y>
+    <Width>0</Width>
+    <Height>82</Height>
+    <HideNames>false</HideNames>
+  </BottomFrame>
+  <Extras />
+  <Library />
+  <Side />
+  <Bottom>
+    <Entry>
+      <Name>单击测试</Name>
+      <Target>C:\Users\Administrator\Desktop\codex\桌面整理软件\源码\obj\interaction\单击测试</Target>
+      <Folder>true</Folder>
+      <X>-1</X>
+      <Y>-1</Y>
+      <IconSize>0</IconSize>
+      <Layer>0</Layer>
+      <HideName>false</HideName>
+    </Entry>
+    <Entry>
+      <Name>双击测试</Name>
+      <Target>C:\Users\Administrator\Desktop\codex\桌面整理软件\源码\obj\interaction\双击测试</Target>
+      <Folder>true</Folder>
+      <X>0.41025641025641024</X>
+      <Y>0.5</Y>
+      <IconSize>0</IconSize>
+      <Layer>2</Layer>
+      <HideName>true</HideName>
+    </Entry>
+    <Entry>
+      <Name>拖动测试</Name>
+      <Target>C:\Users\Administrator\Desktop\codex\桌面整理软件\源码\obj\interaction\拖动测试</Target>
+      <Folder>true</Folder>
+      <X>-1</X>
+      <Y>-1</Y>
+      <IconSize>15</IconSize>
+      <Layer>0</Layer>
+      <HideName>false</HideName>
+    </Entry>
+    <Entry>
+      <Name>菜单测试</Name>
+      <Target>C:\Users\Administrator\Desktop\codex\桌面整理软件\源码\obj\interaction\菜单测试</Target>
+      <Folder>true</Folder>
+      <X>-1</X>
+      <Y>-1</Y>
+      <IconSize>56</IconSize>
+      <Layer>0</Layer>
+      <HideName>false</HideName>
+    </Entry>
+  </Bottom>
+</Preferences>

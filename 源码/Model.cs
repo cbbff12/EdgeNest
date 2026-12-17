@@ -1,0 +1,330 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Xml;
+using System.Xml.Serialization;
+
+namespace Qibian
+{
+    public class Entry
+    {
+        public string Name;
+        public string Target;
+        public bool Folder;
+        public string Copy;
+        public double X = -1, Y = -1;
+        // Explicit coordinates refer to the image centre in the dock's own
+        // logical pixels. Normal dragging uses the proportional X/Y pair.
+        public double ExactX = -1, ExactY = -1;
+        [XmlIgnore] public bool Precise { get { return ExactX>=0 && ExactY>=0; } }
+        public double IconSize;
+        public long Layer;
+        public bool HideName;
+        public Entry Shortcut() { return new Entry(Name,Target,Folder) { Copy=Copy }; }
+        public void Unplace() { X=Y=ExactX=ExactY=-1; Layer=0; }
+        [XmlIgnore] public string Source;
+
+        public Entry() {}
+        public Entry(string name, string target, bool folder = false, string source = null)
+        { Name = name; Target = target; Folder = folder; Source = source; }
+
+        public bool Same(string path)
+        { return String.Equals(Target, path, StringComparison.OrdinalIgnoreCase); }
+
+        [XmlIgnore] public bool IsSystem { get { return Target.StartsWith("::{", StringComparison.Ordinal); } }
+
+        public static Entry FromFile(string path, string source = null)
+        {
+            bool dir = Directory.Exists(path);
+            string name = dir ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path);
+            if (String.IsNullOrWhiteSpace(name)) name = path;
+            return new Entry(name, path, dir, source);
+        }
+    }
+
+    public class BarFrame
+    {
+        public double X = -1, Y = -1;
+        public double Width, Height;
+        public bool HideNames;
+    }
+
+    public class ExtraBar
+    {
+        public string Name;
+        public bool Vertical;
+        public BarFrame Frame = new BarFrame();
+        public List<Entry> Items = new List<Entry>();
+    }
+
+    public class Preferences
+    {
+        public bool Right;
+        public int Size = 1;
+        public int AutoHide;
+        public bool Hotkey = true;
+        public BarFrame SideFrame = new BarFrame();
+        public BarFrame BottomFrame = new BarFrame();
+        public List<ExtraBar> Extras = new List<ExtraBar>();
+        public List<Entry> Library = new List<Entry>();
+        public IEnumerable<List<Entry>> Bars()
+        {
+            yield return Side; yield return Bottom;
+            foreach (var extra in Extras) yield return extra.Items;
+        }
+        public ExtraBar NewBar(bool vertical)
+        {
+            int index=1;
+            string prefix=vertical ? "竖栏 " : "横栏 ";
+            while (Extras.Any(x=>x.Name==prefix+index)) index++;
+            var bar=new ExtraBar {Name=prefix+index, Vertical=vertical};
+            Extras.Add(bar);
+            return bar;
+        }
+        public void Collect(Entry entry)
+        {
+            if(!Library.Any(e=>e.Same(entry.Target))) Library.Insert(0,entry.Shortcut());
+        }
+        public void RemoveBar(ExtraBar bar)
+        {
+            foreach(var item in bar.Items) Collect(item);
+            Extras.Remove(bar);
+        }
+        public BarFrame Frame(bool side) { return side ? SideFrame : BottomFrame; }
+        public void ResetSizes()
+        {
+            Size=1;
+            foreach (var e in Pins()) e.IconSize=0;
+            SideFrame.Width=SideFrame.Height=BottomFrame.Width=BottomFrame.Height=0;
+            foreach(var bar in Extras) bar.Frame.Width=bar.Frame.Height=0;
+        }
+        public void ResetPositions()
+        {
+            foreach (var e in Pins()) e.Unplace();
+            SideFrame.X=SideFrame.Y=BottomFrame.X=BottomFrame.Y=-1;
+            foreach(var bar in Extras) bar.Frame.X=bar.Frame.Y=-1;
+        }
+        public List<Entry> Side = new List<Entry>();
+        public List<Entry> Bottom = new List<Entry>();
+        public List<Entry> Bar(bool vertical) { return vertical ? Side : Bottom; }
+        public IEnumerable<Entry> Pins() { return Bars().SelectMany(b=>b); }
+        public Entry Find(string path) { return Pins().FirstOrDefault(x => x.Same(path)); }
+        public void Move(Entry item, bool vertical, int before)
+        {
+            Move(item,Bar(vertical),before);
+        }
+        public void Move(Entry item,List<Entry> dest,int before)
+        {
+            Entry pin = Find(item.Target);
+            if (pin != null)
+            {
+                int old = dest.IndexOf(pin);
+                if (old<0) pin.Unplace();
+                if (old >= 0 && old < before) before--;
+                foreach(var bar in Bars()) bar.Remove(pin);
+            }
+            if (pin==null && Library.Contains(item)) item=item.Shortcut();
+            dest.Insert(Math.Max(0, Math.Min(dest.Count, before)), pin ?? item);
+        }
+    }
+
+    internal static class Catalog
+    {
+        public static readonly string Desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        public static readonly string Shared = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+        public static Entry[] SystemItems()
+        {
+            return new [] {
+                new Entry("回收站", "::{645FF040-5081-101B-9F08-00AA002F954E}"),
+                new Entry("此电脑", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+                new Entry("网络", "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}"),
+                new Entry("控制面板", "::{26EE0668-A00A-44D7-9371-BEB064C98683}"),
+            };
+        }
+
+        public static Preferences Defaults()
+        {
+            var p = new Preferences();
+            p.Side.AddRange(SystemItems());
+            Add(p.Side, "Microsoft Edge.lnk", "Edge");
+            Add(p.Side, "QQ.lnk");
+            Add(p.Side, "微信.lnk");
+            Add(p.Side, "钉钉.lnk");
+            Add(p.Side, "图吧工具箱.lnk");
+            Add(p.Bottom, "Remote Desktop Connection.lnk", "远程桌面");
+            Add(p.Bottom, "Steam.lnk");
+            Add(p.Bottom, "脉动VPN.lnk");
+            Add(p.Bottom, "临时文件");
+            Add(p.Bottom, "PyCharm 2026.1.lnk", "PyCharm");
+            Add(p.Bottom, "嘉立创EDA(专业版).lnk", "嘉立创EDA");
+            Add(p.Bottom, "DeepSeek Harness.lnk", "DeepSeek");
+            Add(p.Bottom, "ChatGPT.lnk");
+            Add(p.Bottom, "CC Switch.lnk");
+            Add(p.Bottom, "dsh");
+            Add(p.Bottom, "dsh-save");
+            Add(p.Bottom, "大学文件");
+            Add(p.Bottom, "codex");
+            return p;
+        }
+
+        static void Add(List<Entry> bar, string file, string alias = null)
+        {
+            foreach (var dir in new [] { Desktop, Shared })
+            {
+                string path = Path.Combine(dir, file);
+                if (!Directory.Exists(path) && !File.Exists(path)) continue;
+                var e = Entry.FromFile(path);
+                if (alias != null) e.Name = alias;
+                bar.Add(e);
+                return;
+            }
+        }
+
+        static IEnumerable<Entry> Walk(string dir, bool desktop)
+        {
+            string[] files;
+            try { files = Directory.GetFileSystemEntries(dir); }
+            catch (Exception) { yield break; }
+            foreach (var path in files)
+            {
+                FileAttributes attr;
+                try { attr = File.GetAttributes(path); }
+                catch (Exception) { continue; }
+                if ((attr & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                if ((attr & FileAttributes.Directory) != 0)
+                {
+                    if (desktop) yield return Entry.FromFile(path, "桌面文件夹");
+                    else if ((attr & FileAttributes.ReparsePoint) == 0)
+                        foreach (var e in Walk(path, false)) yield return e;
+                    continue;
+                }
+                string ext = Path.GetExtension(path).ToLowerInvariant();
+                if (ext != ".lnk" && ext != ".url" && ext != ".exe" && ext != ".appref-ms") continue;
+                var item = Entry.FromFile(path, desktop ? "桌面" : "开始菜单");
+                if (!desktop && (item.Name.StartsWith("卸载") ||
+                    item.Name.StartsWith("Uninstall", StringComparison.OrdinalIgnoreCase))) continue;
+                yield return item;
+            }
+        }
+
+        public static List<Entry> Read()
+        {
+            var special = SystemItems();
+            foreach (var e in special) e.Source = "系统";
+            var desktop = Walk(Desktop, true).Concat(Walk(Shared, true));
+            var menu = Walk(Environment.GetFolderPath(Environment.SpecialFolder.Programs), false)
+                .Concat(Walk(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), false));
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            return special.Concat(desktop.OrderBy(x=>x.Name)).Concat(menu.OrderBy(x=>x.Name))
+                .Where(x=>names.Add((x.Folder ? "D" : "F") + x.Name)).ToList();
+        }
+    }
+
+    internal class Storage
+    {
+        public readonly string Root;
+        readonly string file;
+        readonly string links;
+        readonly XmlSerializer xml = new XmlSerializer(typeof(Preferences));
+        public string Warning;
+
+        public Storage(string root)
+        {
+            Root = root;
+            file = Path.Combine(root, "settings.xml");
+            links = Path.Combine(root, "Links");
+        }
+
+        public Preferences Read()
+        {
+            foreach (var path in new [] {file, file + ".bak"})
+            {
+                if (!File.Exists(path)) continue;
+                try
+                {
+                    using (var stream = XmlReader.Create(path, new XmlReaderSettings {
+                        DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+                    {
+                        var p = (Preferences)xml.Deserialize(stream);
+                        p.Size = Math.Max(0, Math.Min(2, p.Size));
+                        p.AutoHide = Math.Max(0, Math.Min(2, p.AutoHide));
+                        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        p.Extras.RemoveAll(b=>b==null || b.Frame==null || b.Items==null);
+                        foreach (var bar in p.Bars())
+                            bar.RemoveAll(x=>x == null || String.IsNullOrWhiteSpace(x.Target) ||
+                                String.IsNullOrWhiteSpace(x.Name) || !seen.Add(x.Target));
+                        seen.Clear();
+                        p.Library.RemoveAll(x=>x==null || String.IsNullOrWhiteSpace(x.Target) ||
+                            String.IsNullOrWhiteSpace(x.Name) || !seen.Add(x.Target));
+                        if (path != file) Warning = "配置损坏，已恢复上一次保存的布局。";
+                        return p;
+                    }
+                }
+                catch (Exception) { Warning = "无法读取布局，已使用初始布局。"; }
+            }
+            return Catalog.Defaults();
+        }
+
+        string Link(Entry e)
+        {
+            if (String.IsNullOrEmpty(e.Copy) || e.Copy != Path.GetFileName(e.Copy)) return null;
+            return Path.Combine(links, e.Copy);
+        }
+
+        public string Resolve(Entry e)
+        {
+            if (e.IsSystem || String.IsNullOrEmpty(e.Copy) || File.Exists(e.Target)) return e.Target;
+            string path = Link(e);
+            return File.Exists(path) ? path : e.Target;
+        }
+
+        // Keep a local copy of a shortcut, never its destination or the user's files.
+        public void Keep(Entry e)
+        {
+            if (e.IsSystem || e.Folder) return;
+            var ext = Path.GetExtension(e.Target).ToLowerInvariant();
+            if ((ext != ".lnk" && ext != ".url") || !File.Exists(e.Target)) return;
+            try
+            {
+                Directory.CreateDirectory(links);
+                if (Link(e) == null) e.Copy = Guid.NewGuid().ToString("N") + ext;
+                string path = Link(e);
+                if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) != File.GetLastWriteTimeUtc(e.Target))
+                    File.Copy(e.Target, path, true);
+            }
+            catch (Exception) { Warning = "部分快捷方式无法备份，将使用原位置。"; }
+        }
+
+        public void Save(Preferences p)
+        {
+            Directory.CreateDirectory(Root);
+            string temp = file + ".tmp";
+            using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                xml.Serialize(output, p);
+            if (File.Exists(file)) File.Replace(temp, file, file + ".bak", true);
+            else File.Move(temp, file);
+        }
+    }
+
+    internal struct Fit
+    {
+        public double Step, Length, Thickness, Lane;
+        public int Capacity, Lanes;
+        public static Fit Calculate(double available, double maxDepth, double fixedPart, int count,
+            double desired, double min, double depth)
+        {
+            var f = new Fit();
+            double room = Math.Max(1, Math.Floor(available - fixedPart));
+            int slots = Math.Max(1, (int)(room / min));
+            f.Lanes = Math.Max(1, (int)Math.Ceiling((double)count / slots));
+            f.Capacity = Math.Max(1, (int)Math.Ceiling((double)count / f.Lanes));
+            f.Step = Math.Min(desired, Math.Floor(room / f.Capacity));
+            f.Length = fixedPart + (count == 0 ? 0 : f.Capacity * f.Step);
+            f.Lane = Math.Min(Math.Max(min, depth - Math.Floor((desired - f.Step) * 0.72)),
+                Math.Floor(maxDepth / f.Lanes));
+            f.Thickness = f.Lane * f.Lanes;
+            return f;
+        }
+    }
+}
