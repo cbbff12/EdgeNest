@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Force -Path obj | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Icon compilation failed" }
 & .\obj\IconMaker.exe obj\Qibian.ico
 if ($LASTEXITCODE -ne 0) { throw "Icon rendering failed" }
-$inputs = @("App.cs","Design.cs","Model.cs","Native.cs","Dock.cs","Panel.cs","Board.cs","Position.cs","/resource:Theme.xaml,Theme.xaml","/resource:obj\Qibian.ico,Qibian.ico","/win32icon:obj\Qibian.ico","/win32manifest:app.manifest")
+$inputs = @("App.cs","Design.cs","Model.cs","Native.cs","Dock.cs","Panel.cs","Board.cs","Position.cs","FolderEditor.cs","BarEditor.cs","RecycleBin.cs","/resource:Theme.xaml,Theme.xaml","/resource:obj\Qibian.ico,Qibian.ico","/win32icon:obj\Qibian.ico","/win32manifest:app.manifest")
 & $csc /target:winexe "/out:$Name.exe" @refs @inputs
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
 Copy-Item -LiteralPath App.config -Destination "$Name.exe.config" -Force

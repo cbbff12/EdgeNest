@@ -58,7 +58,7 @@ namespace Qibian
             var map=anchorDock.LayoutMap;
             var current=map.ImageCenter(item);
             var list=anchorDock.Items;
-            var icon=UI.Icon(item,25,app.Icons);
+            var icon=UI.Icon(item,25,app);
             var name=UI.Text(item.Name,14,UI.Ink,true);
             name.MaxWidth=212; name.Margin=new Thickness(10,0,0,0);
             var selector=UI.Button(UI.Row(UI.HStack(icon,name),UI.Symbol("\uE70D",13)),delegate {

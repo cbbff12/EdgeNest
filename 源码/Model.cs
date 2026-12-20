@@ -23,6 +23,16 @@ namespace Qibian
         public bool HideName;
         public Entry Shortcut() { return new Entry(Name,Target,Folder) { Copy=Copy }; }
         public void Unplace() { X=Y=ExactX=ExactY=-1; Layer=0; }
+        internal void SwapPlacement(Entry other)
+        {
+            Exchange(ref X,ref other.X);
+            Exchange(ref Y,ref other.Y);
+            Exchange(ref ExactX,ref other.ExactX);
+            Exchange(ref ExactY,ref other.ExactY);
+            Exchange(ref IconSize,ref other.IconSize);
+            Exchange(ref Layer,ref other.Layer);
+        }
+        static void Exchange<T>(ref T a,ref T b) { T tmp=a; a=b; b=tmp; }
         [XmlIgnore] public string Source;
 
         public Entry() {}
@@ -47,7 +57,15 @@ namespace Qibian
     {
         public double X = -1, Y = -1;
         public double Width, Height;
+        [System.ComponentModel.DefaultValue(0d)]
+        public double MinThickness;
         public bool HideNames;
+        public string BackgroundColor;
+        public const int DefaultTransparency=3;
+        [System.ComponentModel.DefaultValue(DefaultTransparency)]
+        public int Transparency=DefaultTransparency;
+
+        public void ResetSize() { Width=Height=MinThickness=0; }
     }
 
     public class ExtraBar
@@ -68,6 +86,24 @@ namespace Qibian
         public BarFrame BottomFrame = new BarFrame();
         public List<ExtraBar> Extras = new List<ExtraBar>();
         public List<Entry> Library = new List<Entry>();
+        [XmlElement("FolderIcon")]
+        public List<FolderAppearance> FolderIcons = new List<FolderAppearance>();
+
+        public FolderAppearance Appearance(string target)
+        {
+            var path=FolderAppearance.Key(target);
+            var stored=FolderIcons.FirstOrDefault(f=>f!=null &&
+                String.Equals(f.Target,path,StringComparison.OrdinalIgnoreCase));
+            return stored==null ? FolderAppearance.Default(path) : stored.Copy();
+        }
+        public void SetAppearance(FolderAppearance look)
+        {
+            var path=FolderAppearance.Key(look.Target);
+            var original=FolderAppearance.Default(path);
+            FolderIcons.RemoveAll(f=>f==null || String.Equals(f.Target,path,StringComparison.OrdinalIgnoreCase));
+            if(look.Color!=original.Color || look.Symbol!=original.Symbol || !String.IsNullOrEmpty(look.Text))
+                FolderIcons.Add(look.Copy());
+        }
         public IEnumerable<List<Entry>> Bars()
         {
             yield return Side; yield return Bottom;
@@ -96,8 +132,9 @@ namespace Qibian
         {
             Size=1;
             foreach (var e in Pins()) e.IconSize=0;
-            SideFrame.Width=SideFrame.Height=BottomFrame.Width=BottomFrame.Height=0;
-            foreach(var bar in Extras) bar.Frame.Width=bar.Frame.Height=0;
+            SideFrame.ResetSize();
+            BottomFrame.ResetSize();
+            foreach(var bar in Extras) bar.Frame.ResetSize();
         }
         public void ResetPositions()
         {
@@ -110,6 +147,19 @@ namespace Qibian
         public List<Entry> Bar(bool vertical) { return vertical ? Side : Bottom; }
         public IEnumerable<Entry> Pins() { return Bars().SelectMany(b=>b); }
         public Entry Find(string path) { return Pins().FirstOrDefault(x => x.Same(path)); }
+        public bool Swap(Entry first,Entry second)
+        {
+            if (first==null || second==null || first==second) return false;
+            var a=Bars().FirstOrDefault(bar=>bar.Contains(first));
+            var b=Bars().FirstOrDefault(bar=>bar.Contains(second));
+            if (a==null || b==null) return false;
+            // Capture both slots before writing, including when a and b are the same list.
+            int i=a.IndexOf(first), j=b.IndexOf(second);
+            first.SwapPlacement(second);
+            a[i]=second;
+            b[j]=first;
+            return true;
+        }
         public void Move(Entry item, bool vertical, int before)
         {
             Move(item,Bar(vertical),before);
@@ -133,10 +183,15 @@ namespace Qibian
     {
         public static readonly string Desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         public static readonly string Shared = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+        const string BinId="::{645FF040-5081-101B-9F08-00AA002F954E}";
+        public static Entry RecycleBin()
+        {
+            return new Entry("回收站",BinId);
+        }
         public static Entry[] SystemItems()
         {
             return new [] {
-                new Entry("回收站", "::{645FF040-5081-101B-9F08-00AA002F954E}"),
+                RecycleBin(),
                 new Entry("此电脑", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
                 new Entry("网络", "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}"),
                 new Entry("控制面板", "::{26EE0668-A00A-44D7-9371-BEB064C98683}"),
@@ -146,7 +201,7 @@ namespace Qibian
         public static Preferences Defaults()
         {
             var p = new Preferences();
-            p.Side.AddRange(SystemItems());
+            p.Side.AddRange(SystemItems().Where(e=>!e.Same(BinId)));
             Add(p.Side, "Microsoft Edge.lnk", "Edge");
             Add(p.Side, "QQ.lnk");
             Add(p.Side, "微信.lnk");

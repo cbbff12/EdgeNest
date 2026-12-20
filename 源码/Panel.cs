@@ -40,7 +40,8 @@ namespace Qibian
             app=owner; Page=page; toSide=side;
             anchorDock=anchor ?? (side?app.Side:app.Bottom);
             destination=anchorDock;
-            UI.Configure(this,page==0 ? "栖边 · 应用库" : page==1 ? "栖边 · 设置" : page==3 ? "栖边 · 设置精确位置" : "栖边 · 重命名",true);
+            UI.Configure(this,page==0 ? "栖边 · 应用库" : page==1 ? "栖边 · 设置" : page==3 ? "栖边 · 设置精确位置" :
+                page==4 ? "栖边 · 文件夹图标" : page==5 ? "栖边 · 栏目外观" : "栖边 · 重命名",true);
             card=UI.Card(22,false);
             card.Margin=new Thickness(12); card.Padding=new Thickness(18,15,18,17);
             card.Child=root; Content=card;
@@ -60,8 +61,8 @@ namespace Qibian
         public void Place()
         {
             var work=app.Work;
-            double want=Page==0 ? 670 : Page==1 ? 667 : Page==3 ? 356 : 228;
-            Width=Math.Min(Page==0 ? 465 : 408,work.Width-4);
+            double want=Page==0 ? 670 : Page==1 ? 667 : Page==3 ? 356 : Page==4 ? 562 : Page==5 ? 350 : 228;
+            Width=Math.Min(Page==0 ? 465 : Page==4 ? 422 : 408,work.Width-4);
             Height=Math.Min(want,work.Height-8);
             Rect anchor=anchorDock.Body;
             double x=toSide ? anchor.Right+2 : Board.Center(anchor).X-Width/2;
@@ -270,6 +271,7 @@ namespace Qibian
                 if (first==null) first=item;
                 var buttons=targetButton==null ? UI.HStack(PinButton(item,app.Side),PinButton(item,app.Bottom)) :
                     UI.HStack(PinButton(item,destination));
+                if(item.Folder) buttons.Children.Insert(0,Small("\uE790","自定义文件夹图标",delegate { EditLibraryFolder(item); }));
                 if (tab==2)
                 {
                     buttons.Children.Add(Small("\uE711","从已添加中移除，保留原文件和栏上入口",delegate {
@@ -290,6 +292,9 @@ namespace Qibian
                 var inner=new DockPanel { LastChildFill=true };
                 DockPanel.SetDock(ico,Edge.Left); inner.Children.Add(ico); inner.Children.Add(desc);
                 var launch=UI.Button(inner,null,item.IsSystem ? item.Name : item.Target);
+                if(item.Folder) launch.PreviewMouseRightButtonUp+=delegate(object sender,MouseButtonEventArgs args) {
+                    args.Handled=true; EditLibraryFolder(item);
+                };
                 launch.MouseDoubleClick+=delegate(object sender,MouseButtonEventArgs args) {
                     if(args.ChangedButton==MouseButton.Left) { args.Handled=true; app.Launch(item); }
                 };
@@ -325,7 +330,7 @@ namespace Qibian
         {
             if (ico.Children.Count!=0 || !ico.IsLoaded) return;
             var y=ico.TranslatePoint(new Point(),scroll).Y;
-            if (y>=-100 && y<=scroll.ActualHeight+100) ico.Children.Add(UI.Icon(item,28,app.Icons));
+            if (y>=-100 && y<=scroll.ActualHeight+100) ico.Children.Add(UI.Icon(item,28,app));
         }
 
         static bool IsApplication(Entry item)
@@ -452,9 +457,18 @@ namespace Qibian
                 create.Children.Add(b);
             }
             items.Children.Add(create);
+            var appearance=new UniformGrid { Rows=1,Margin=new Thickness(0,0,0,7) };
+            foreach (var dock in new[]{app.Side,app.Bottom})
+            {
+                var button=UI.ActionButton("\uE790",dock.Label+"外观",delegate { app.EditBarStyle(dock); });
+                button.Margin=dock.Vertical ? new Thickness(0,0,4,0) : new Thickness(4,0,0,0);
+                appearance.Children.Add(button);
+            }
+            items.Children.Add(appearance);
             foreach(var extra in app.ExtraDocks)
             {
                 var row=Setting(extra.Label,UI.HStack(
+                    Small("\uE790","栏目颜色和透明度",delegate { app.EditBarStyle(extra); }),
                     Small("\uE8A7","定位栏目",delegate { Close(); extra.Collapse(false); extra.Activate(); }),
                     Small("\uE70F","重命名栏目",delegate { app.RenameBar(extra); }),
                     Small("\uE74D","移除栏目",delegate { app.DeleteBar(extra); })));

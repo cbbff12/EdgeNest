@@ -54,16 +54,17 @@ namespace Qibian
             return t;
         }
 
+        public static void SetTip(Button b,string tip,int delay=340)
+        {
+            b.ToolTip=tip;
+            AutomationProperties.SetName(b,tip);
+            ToolTipService.SetInitialShowDelay(b,delay);
+            ToolTipService.SetBetweenShowDelay(b,100);
+        }
         public static Button Button(object content, Action run, string tip = null)
         {
             var b = new Button { Content = content, Padding = new Thickness(0) };
-            if (tip != null)
-            {
-                b.ToolTip = tip;
-                AutomationProperties.SetName(b, tip);
-                ToolTipService.SetInitialShowDelay(b, 340);
-                ToolTipService.SetBetweenShowDelay(b, 100);
-            }
+            if (tip != null) SetTip(b,tip);
             if (run != null) b.Click += delegate { run(); };
             return b;
         }
@@ -101,14 +102,14 @@ namespace Qibian
             return new Border { Height = 1, Background = B(Line), Margin = new Thickness(0,margin,0,margin) };
         }
 
-        public static FrameworkElement Icon(Entry e, double size, ShellIcons icons)
+        public static FrameworkElement Icon(Entry e, double size, Host app)
         {
             size = Math.Max(4, size);
-            if (e.Folder) return Folder(e, size);
+            if (e.Folder) return Folder(app.Prefs.Appearance(e.Target),size);
             var root = new Grid { Width = size, Height = size, IsHitTestVisible = false };
             var fallback = Symbol(e.IsSystem ? "\uE770" : "\uECAA", size * .72, "#879FC8");
             root.Children.Add(fallback);
-            icons.Load(e, delegate(ImageSource source) {
+            app.Icons.Load(e, delegate(ImageSource source) {
                 if (source == null) return;
                 var image = new Image { Source = source, Stretch = Stretch.Uniform, SnapsToDevicePixels = true };
                 RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
@@ -118,28 +119,33 @@ namespace Qibian
             return root;
         }
 
-        static FrameworkElement Folder(Entry e, double size)
+        public static FrameworkElement Folder(FolderAppearance look, double size)
         {
-            string color, shade, glyph;
-            switch (System.IO.Path.GetFileName(e.Target).ToLowerInvariant())
-            {
-                case "临时文件": color="#FFCB55"; shade="#E48B18"; glyph="\uE823"; break;
-                case "dsh": color="#56B4FF"; shade="#2872EB"; glyph="\uE8F1"; break;
-                case "dsh-save": color="#50D1BD"; shade="#079682"; glyph="\uE74E"; break;
-                case "大学文件": color="#B7A0FF"; shade="#8152DB"; glyph="\uE82D"; break;
-                case "codex": color="#7289A9"; shade="#304665"; glyph="\uE943"; break;
-                default: color="#FFDA6A"; shade="#EAA12D"; glyph=null; break;
-            }
+            var tone=look.Tone;
+            bool custom=!String.IsNullOrEmpty(look.Text);
+            var glyph=custom ? look.Text : look.Mark;
             var c = new Canvas { Width=36, Height=36 };
-            c.Children.Add(new Path { Data = Geometry.Parse("M1,9 Q1,5 5,5 H13 L17,9 H31 Q35,9 35,13 V26 Q35,31 31,31 H5 Q1,31 1,26 Z"), Fill=B(shade) });
+            c.Children.Add(new Path { Data = Geometry.Parse("M1,9 Q1,5 5,5 H13 L17,9 H31 Q35,9 35,13 V26 Q35,31 31,31 H5 Q1,31 1,26 Z"), Fill=B(tone.Shadow) });
             c.Children.Add(new Path { Data = Geometry.Parse("M4,12 H32 V23 H4 Z"), Fill=B("#E5F6FF") });
             c.Children.Add(new Path { Data = Geometry.Parse("M0.5,17 Q0.5,14 4,14 H32 Q35.5,14 35.5,17 L34,28 Q33.5,31.5 30,31.5 H6 Q2.5,31.5 2,28 Z"),
-                Fill=new LinearGradientBrush(B(color).Color,B(shade).Color,90) });
-            if (glyph != null)
+                Fill=new LinearGradientBrush(B(tone.Light).Color,B(tone.Shadow).Color,90) });
+            if (!String.IsNullOrEmpty(glyph))
             {
-                var badge = Symbol(glyph,12,"#FFFFFF");
-                badge.Width=18; badge.Height=15;
-                Canvas.SetLeft(badge,9); Canvas.SetTop(badge,15);
+                FrameworkElement badge;
+                if (custom)
+                {
+                    var label=Text(glyph,16,tone.Ink,true);
+                    label.FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI, Segoe UI Symbol, Segoe UI Emoji");
+                    label.TextTrimming=TextTrimming.None;
+                    TextOptions.SetTextFormattingMode(label,TextFormattingMode.Ideal);
+                    badge=new Viewbox { Width=30,Height=16,Stretch=Stretch.Uniform,Child=label };
+                }
+                else
+                {
+                    badge=Symbol(glyph,12,tone.Ink);
+                    badge.Width=18; badge.Height=15;
+                }
+                Canvas.SetLeft(badge,(36-badge.Width)/2); Canvas.SetTop(badge,(45-badge.Height)/2);
                 c.Children.Add(badge);
             }
             return new Viewbox { Child = c, Width = size, Height = size, IsHitTestVisible=false };
@@ -154,7 +160,7 @@ namespace Qibian
             w.Background = Brushes.Transparent;
             w.ShowInTaskbar = false;
             w.ShowActivated = activate;
-            w.Topmost = true;
+            w.Topmost = false;
             w.FontFamily = Normal;
             w.UseLayoutRounding = true;
             w.SnapsToDevicePixels = true;

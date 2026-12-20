@@ -15,7 +15,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("栖边")]
 [assembly: AssemblyDescription("支持自定义栏目的桌面启动器")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.10.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Qibian
@@ -32,6 +32,7 @@ namespace Qibian
         public Dock Side, Bottom;
         public readonly List<Dock> ExtraDocks=new List<Dock>();
         public IEnumerable<Dock> Docks { get { return new[]{Side,Bottom}.Concat(ExtraDocks); } }
+        public Entry SwapSource { get; private set; }
         public Shelf Panel;
         DispatcherTimer watch;
         Forms.NotifyIcon tray;
@@ -39,6 +40,7 @@ namespace Qibian
         System.Drawing.Icon trayIcon;
         bool hidden, closing;
         int ticks;
+        IntPtr lastDesktop, lastAbove;
 
         [STAThread]
         static void Main()
@@ -117,16 +119,56 @@ namespace Qibian
         void Tick(object sender,EventArgs args)
         {
             if (closing || DragActive || Docks.Any(d=>d.Busy)) return;
-            if (RefreshSoon || (++ticks%8)==0)
+            bool recheck=RefreshSoon || (++ticks%8)==0;
+            if (recheck)
             {
                 double dpi;
                 Rect current=Native.Work(Side.Handle,out dpi);
                 if (RefreshSoon || Work!=current || Math.Abs(dpi-Dpi)>.001) Layout();
             }
+            if (!hidden) CheckDesktopLayer(recheck);
             if (hidden || Prefs.AutoHide==0) return;
             var mouse=Native.Mouse(Dpi);
             var front=Native.Foreground(Dpi);
-            foreach(var dock in Docks) dock.Check(mouse,front,Panel!=null || dock.HasSelection);
+            foreach(var dock in Docks) dock.Check(mouse,front,Panel!=null || SwapSource!=null || dock.HasSelection);
+        }
+
+        public void BeginSwap(Entry item)
+        {
+            if (item==null || !Prefs.Pins().Contains(item)) return;
+            SwapSource=item;
+            foreach (var dock in Docks) dock.RefreshSwap();
+        }
+
+        public void EndSwap(Entry target=null)
+        {
+            if (SwapSource==null) return;
+            var first=SwapSource;
+            SwapSource=null;
+            if (Prefs.Swap(first,target)) Changed();
+            else foreach (var dock in Docks) dock.RefreshSwap();
+        }
+
+        protected override void OnDeactivated(EventArgs e)
+        {
+            // Moving between our own docks keeps the pending selection.
+            EndSwap();
+            base.OnDeactivated(e);
+        }
+
+        internal void CheckDesktopLayer(bool force=true)
+        {
+            // Explorer reorders its own window without notifying the docks.
+            // Track that boundary even when auto-hide has been disabled.
+            IntPtr desktop=Native.DesktopHost();
+            IntPtr above=desktop==IntPtr.Zero ? IntPtr.Zero : Native.GetWindow(desktop,3);
+            if(!force && desktop==lastDesktop && above==lastAbove) return;
+            var handles=new HashSet<IntPtr>(Docks.Select(d=>d.Handle));
+            foreach(var dock in Docks)
+                if(dock.IsVisible && Native.NeedsPlacement(dock.Handle,handles,desktop))
+                    Native.Lower(dock.Handle);
+            lastDesktop=desktop;
+            lastAbove=desktop==IntPtr.Zero ? IntPtr.Zero : Native.GetWindow(desktop,3);
         }
 
         public void Layout()
@@ -196,6 +238,27 @@ namespace Qibian
             ExtraDocks.Remove(dock); dock.Close(); Changed();
         }
 
+        public void EditBarStyle(Dock dock)
+        {
+            ClosePanel();
+            if (hidden) ShowBars();
+            dock.Collapse(false);
+            Panel=new Shelf(this,5,dock.Vertical,dock);
+            Panel.BarEditor();
+            Panel.Place(); Panel.Show(); Panel.Activate();
+            Native.SetForegroundWindow(new System.Windows.Interop.WindowInteropHelper(Panel).Handle);
+        }
+
+        public void EditFolder(Dock dock,Entry item)
+        {
+            if(!item.Folder) return;
+            ClosePanel();
+            Panel=new Shelf(this,4,dock.Vertical,dock);
+            Panel.FolderEditor(item);
+            Panel.Place(); Panel.Show(); Panel.Activate();
+            Native.SetForegroundWindow(new System.Windows.Interop.WindowInteropHelper(Panel).Handle);
+        }
+
         public void EditPosition(Dock dock,Entry item)
         {
             ClosePanel();
@@ -227,6 +290,7 @@ namespace Qibian
         }
         public void ClosePanel()
         {
+            EndSwap();
             if (Panel!=null) Panel.Close();
         }
         public void ToggleLibrary()

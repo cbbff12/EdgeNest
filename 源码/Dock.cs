@@ -10,13 +10,20 @@ using System.Windows.Media;
 
 namespace Qibian
 {
-    internal class Dock : Window
+    internal partial class Dock : Window
     {
         readonly Host app;
         readonly bool vertical;
         readonly Canvas canvas = new Canvas { Background = Brushes.Transparent };
         readonly List<Rect> places = new List<Rect>();
         readonly Border marker = new Border { Background = UI.B(UI.Blue), CornerRadius = new CornerRadius(2), IsHitTestVisible = false };
+        readonly Border swapBadge = new Border {
+            Background=UI.B(UI.Blue), CornerRadius=new CornerRadius(5), IsHitTestVisible=false,
+            Child=new System.Windows.Shapes.Path {
+                Data=Geometry.Parse("M 2 4 L 13 4 L 10 1 M 13 10 L 2 10 L 5 13"),
+                Stroke=Brushes.White, StrokeThickness=1.5,
+                HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center }
+        };
         readonly Border card, grip;
         public IntPtr Handle;
         public Rect Body;
@@ -51,8 +58,9 @@ namespace Qibian
                     Margin = side ? new Thickness(4,12,4,12) : new Thickness(12,4,12,4) } };
             grip.MouseLeftButtonDown += delegate { Collapse(false); };
             AllowDrop=true;
+            PreviewDragEnter+=Dragging;
             PreviewDragOver+=Dragging;
-            PreviewDragLeave+=delegate { marker.Visibility=Visibility.Collapsed; };
+            PreviewDragLeave+=delegate { marker.Visibility=Visibility.Collapsed; HighlightRecycle(false); };
             PreviewDrop+=Dropped;
             PreviewMouseWheel+=Wheel;
             PreviewMouseLeftButtonDown+=Down;
@@ -71,11 +79,20 @@ namespace Qibian
 #endif
                 HwndSource.FromHwnd(Handle).AddHook(Hook);
             };
+            IsVisibleChanged+=delegate {
+                if(IsVisible && Handle!=IntPtr.Zero) Native.Lower(Handle);
+            };
             new WindowInteropHelper(this).EnsureHandle();
         }
 
         IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
+            if(msg==0x0046) Native.KeepDockBelow(l); // WM_WINDOWPOSCHANGING
+            if(msg==0x0112 && (w.ToInt64()&0xfff0)==0xf020) // SC_MINIMIZE
+            {
+                handled=true;
+                return IntPtr.Zero;
+            }
             if (vertical && Extra==null)
             {
                 if (msg == Native.Wake || (msg == 0x312 && w.ToInt32()==42))
@@ -107,6 +124,7 @@ namespace Qibian
             var map=LayoutMap;
             Body=map.Body;
             canvas.Children.Clear();
+            barText.Clear();
             places.Clear();
             var field=map.Field;
             if (vertical)
@@ -115,24 +133,25 @@ namespace Qibian
                 var mark=new Image {Source=app.Mark,Width=iconSize,Height=iconSize};
                 RenderOptions.SetBitmapScalingMode(mark,BitmapScalingMode.HighQuality);
                 var home=Extra==null ? UI.Button(mark,app.ToggleLibrary,app.HotkeyActive ? "应用库    Ctrl + Alt + 空格" : "应用库") :
-                    UI.Button(UI.Symbol("\uE710",18,UI.Blue),delegate { app.OpenPanel(0,true,this); },"添加到"+Label);
+                    UI.Button(BarText(UI.Symbol("\uE710",18),accent),delegate { app.OpenPanel(0,true,this); },"添加到"+Label);
                 Put(home,4,4,field.Width,map.Header-10);
-                Line(Body.Width*.5-15,map.Header-2,28,1);
+                BuildRecycleButton();
+                Line(Body.Width*.5-15,field.Top-2,28,1);
                 Line(Body.Width*.5-15,Body.Height-map.Header,28,1);
-                var settings=UI.Button(UI.Symbol("\uE713",20),app.ToggleSettings,"栖边设置");
+                var settings=UI.Button(BarText(UI.Symbol("\uE713",20),softInk),app.ToggleSettings,"栖边设置");
                 Put(settings,4,Body.Height-map.Header+5,field.Width,map.Header-11);
             }
             else
             {
                 double w=map.Tail>=70 ? 42 : 24;
-                var plus=UI.Button(UI.Symbol("\uE710",18,UI.Blue),delegate { app.OpenPanel(0,false,this); },"添加到"+Label);
+                var plus=UI.Button(BarText(UI.Symbol("\uE710",18),accent),delegate { app.OpenPanel(0,false,this); },"添加到"+Label);
                 Put(plus,Body.Width-w-6,(Body.Height-Math.Min(44,field.Height))/2-1,w,Math.Min(44,field.Height));
                 if (map.Tail>=70) 
                 {
                     var gripPad=new Grid { Background=Brushes.Transparent, Cursor=Cursors.SizeAll,
                         ToolTip="拖动"+Label+" · 拖边框调整宽高" };
                     var dots=new UniformGrid { Columns=2,Rows=3, Width=12,Height=18 };
-                    for (int i=0;i<6;i++) dots.Children.Add(new Border { Background=UI.B("#7287AB"),
+                    for (int i=0;i<6;i++) dots.Children.Add(new Border { Background=gripInk,
                         Width=3.3,Height=3.3,CornerRadius=new CornerRadius(2) });
                     gripPad.Children.Add(dots);
                     Put(gripPad,field.Right+1,3,24,Body.Height-8);
@@ -140,7 +159,7 @@ namespace Qibian
             }
             if(Items.Count==0 && field.Width>20 && field.Height>16)
             {
-                var empty=UI.Text(Extra==null?"拖入图标":Label,11,UI.Soft,true);
+                var empty=BarText(UI.Text(Extra==null?"拖入图标":Label,11,UI.Soft,true),softInk);
                 empty.TextAlignment=TextAlignment.Center;
                 empty.IsHitTestVisible=false;
                 Put(empty,field.Left,field.Top+(field.Height-17)/2,field.Width,17);
@@ -155,12 +174,14 @@ namespace Qibian
             }
             marker.Visibility=Visibility.Collapsed;
             canvas.Children.Add(marker); Canvas.SetZIndex(marker,100002);
+            ShowSwapBadge();
             card.CornerRadius=new CornerRadius(Math.Min(19,Math.Min(Body.Width,Body.Height)/3));
+            ApplyBarStyle();
             Collapse(false);
         }
         void Line(double x,double y,double w,double h)
         {
-            Put(new Border { Background=UI.B("#CCD7E8"),IsHitTestVisible=false },x,y,w,h);
+            Put(new Border { Background=separator,IsHitTestVisible=false },x,y,w,h);
         }
         void Put(FrameworkElement e,double x,double y,double w,double h)
         {
@@ -172,13 +193,13 @@ namespace Qibian
             double size=LayoutMap.Icons[item];
             var content=new StackPanel { Width=Math.Max(1,box.Width-5), VerticalAlignment=VerticalAlignment.Center,
                 IsHitTestVisible=false };
-            content.Children.Add(UI.Icon(item,size,app.Icons));
+            content.Children.Add(UI.Icon(item,size,app));
             var root=new Grid { IsHitTestVisible=false,ClipToBounds=true };
             root.Children.Add(content);
             if (LayoutMap.ShowName(item))
             {
                 bool below=LayoutMap.Captions.Contains(item);
-                var caption=UI.Text(item.Name,box.Width<58 ? 10.5 : 12,UI.Ink,true);
+                var caption=BarText(UI.Text(item.Name,box.Width<58 ? 10.5 : 12,UI.Ink,true),labelInk);
                 caption.TextAlignment=TextAlignment.Center;
                 var fit=new Viewbox {StretchDirection=StretchDirection.DownOnly, Child=caption,
                     Height=below?16:14,MaxWidth=Math.Max(5,box.Width-(below?6:9))};
@@ -201,15 +222,52 @@ namespace Qibian
                 Child=new System.Windows.Shapes.Path { Data=Geometry.Parse("M 3 9 L 9 3 M 7 10 L 10 7"),
                     Stroke=Brushes.White, StrokeThickness=1.25 } };
             root.Children.Add(corner);
-            var btn=UI.Button(root,null,item.Name+"  ·  双击打开");
+            var btn=UI.Button(root,null);
             btn.HorizontalContentAlignment=HorizontalAlignment.Stretch;
             btn.VerticalContentAlignment=VerticalAlignment.Stretch;
             btn.Focusable=false; btn.Tag=item;
-            Highlight(btn,item==selected);
-            btn.MouseEnter+=delegate { if (gesture==Gesture.None) corner.Visibility=Visibility.Visible; };
+            SetTileHint(btn,item);
+            btn.MouseEnter+=delegate { if (gesture==Gesture.None && app.SwapSource==null) corner.Visibility=Visibility.Visible; };
             btn.MouseLeave+=delegate { corner.Visibility=Visibility.Hidden; };
             ToolTipService.SetPlacement(btn,vertical ? (app.Prefs.Right?PlacementMode.Left:PlacementMode.Right) : PlacementMode.Top);
             return btn;
+        }
+
+        void SetTileHint(Button btn,Entry item)
+        {
+            var first=app.SwapSource;
+            string hint=first==null ? item.Name+"  ·  双击打开  ·  Ctrl + 单击交换位置" :
+                first==item ? "单击另一个图标交换位置  ·  Esc 取消" :
+                "单击交换「"+first.Name+"」和「"+item.Name+"」的位置";
+            UI.SetTip(btn,hint,first==null ? 340 : 100);
+            Highlight(btn,item==selected || item==first);
+        }
+
+        void ShowSwapBadge()
+        {
+            canvas.Children.Remove(swapBadge);
+            Rect box;
+            if (app.SwapSource==null || !LayoutMap.Tiles.TryGetValue(app.SwapSource,out box)) return;
+            Put(swapBadge,box.Right-19,box.Top,19,18);
+            Canvas.SetZIndex(swapBadge,100003);
+        }
+
+        internal void RefreshSwap()
+        {
+            lastClick=selected=null;
+            ForceCursor=false; Cursor=null;
+            foreach (var btn in canvas.Children.OfType<Button>())
+                if (btn.Tag is Entry)
+                {
+                    btn.Cursor=Cursors.Hand;
+                    SetTileHint(btn,(Entry)btn.Tag);
+                }
+            ShowSwapBadge();
+            if (app.SwapSource!=null)
+            {
+                if (collapsed) Collapse(false);
+                if (Items.Contains(app.SwapSource)) Keyboard.Focus(canvas);
+            }
         }
 
         static void Highlight(Button b,bool on)
@@ -221,11 +279,19 @@ namespace Qibian
         {
             selected=item;
             foreach(var btn in canvas.Children.OfType<Button>())
-                if(btn.Tag is Entry) Highlight(btn,btn.Tag==selected);
+                if(btn.Tag is Entry) Highlight(btn,btn.Tag==selected || btn.Tag==app.SwapSource);
             if(item!=null) Keyboard.Focus(canvas);
         }
         void KeyPress(object sender,KeyEventArgs e)
         {
+            if (gesture==Gesture.Icon && e.Key==Key.Escape)
+            {
+                EndGesture(false); e.Handled=true; return;
+            }
+            if (app.SwapSource!=null && e.Key==Key.Escape)
+            {
+                app.EndSwap(); e.Handled=true; return;
+            }
             if(selected==null || gesture!=Gesture.None || !Items.Contains(selected)) return;
             if(e.Key==Key.Escape) { SelectItem(null); e.Handled=true; return; }
             int step=(Keyboard.Modifiers&ModifierKeys.Shift)!=0 ? 10 : 1;
@@ -268,8 +334,23 @@ namespace Qibian
         {
             if (collapsed || gesture!=Gesture.None) return;
             var btn=ParentButton(e.OriginalSource);
+            var item=btn==null ? null : btn.Tag as Entry;
+            if (app.SwapSource!=null)
+            {
+                // Consume the target click before resize, drag and double-click handling.
+                // The add and settings buttons can still run on this click.
+                e.Handled=btn==null || item!=null;
+                app.EndSwap(item);
+                return;
+            }
+            if (item!=null && Keyboard.Modifiers==ModifierKeys.Control)
+            {
+                e.Handled=true;
+                app.BeginSwap(item);
+                return;
+            }
             edges=HitEdges(e.GetPosition(canvas));
-            active=btn==null ? null : btn.Tag as Entry;
+            active=item;
             if (edges==0 && active==null && btn!=null) return;
             e.Handled=true;
             moving=false; startMouse=Native.Mouse(app.Dpi);
@@ -303,7 +384,7 @@ namespace Qibian
                 else if(button!=null)
                 {
                     ForceCursor=false; Cursor=null;
-                    button.Cursor=button.Tag is Entry && Corner(button,e.GetPosition(button)) ? Cursors.SizeNWSE : Cursors.Hand;
+                    button.Cursor=app.SwapSource==null && button.Tag is Entry && Corner(button,e.GetPosition(button)) ? Cursors.SizeNWSE : Cursors.Hand;
                 }
                 else { ForceCursor=false; Cursor=Cursors.SizeAll; }
                 return;
@@ -333,7 +414,9 @@ namespace Qibian
             else
             {
                 foreach(var dock in app.Docks) if(dock.collapsed) dock.Collapse(false);
-                activeButton.Opacity=Destination(mouse)!=null ? .45 : .95;
+                bool removing=app.Side.OverRecycleButton(mouse);
+                app.Side.HighlightRecycle(removing,true);
+                activeButton.Opacity=removing || Destination(mouse)!=null ? .45 : .95;
                 var rect=startBox; rect.Offset(delta);
                 rect=LayoutMap.Inside(rect);
                 Canvas.SetZIndex(activeButton,100001);
@@ -352,6 +435,7 @@ namespace Qibian
             if(action==Gesture.None) return;
             gesture=Gesture.None;
             app.DragActive=false; ForceCursor=false; Cursor=null;
+            app.Side.HighlightRecycle(false);
             if(Mouse.Captured==canvas) Mouse.Capture(null);
             if (moving)
             {
@@ -359,7 +443,11 @@ namespace Qibian
                 {
                     Point mouse=Native.Mouse(app.Dpi);
                     var dest=Destination(mouse);
-                    if(dest!=null)
+                    if(app.Side.OverRecycleButton(mouse))
+                    {
+                        ReturnPinToLibrary(active);
+                    }
+                    else if(dest!=null)
                     {
                         app.Prefs.Move(active,dest.Items,Int32.MaxValue);
                         app.RenderBars();
@@ -385,6 +473,7 @@ namespace Qibian
         void Wheel(object sender,MouseWheelEventArgs e)
         {
             if(Keyboard.Modifiers!=ModifierKeys.Control || gesture!=Gesture.None) return;
+            app.EndSwap();
             var btn=ParentButton(e.OriginalSource);
             var item=btn==null ? null : btn.Tag as Entry;
             if (item==null) app.SetSize(app.Prefs.Size+Math.Sign(e.Delta));
@@ -398,17 +487,33 @@ namespace Qibian
             app.Changed();
         }
 
+        internal void AutoArrange()
+        {
+            if (Items.Count==0) return;
+            SelectItem(null);
+            lastClick=null;
+            LayoutMap.AutoArrange();
+            Build(this==app.Bottom ? app.Side.Body.Width : 0);
+            app.Save();
+            if (app.Panel!=null && app.Panel.Page==0) app.Panel.UpdatePins();
+        }
+
         void RightUp(object sender,MouseButtonEventArgs e)
         {
             e.Handled=true;
             if (collapsed || Busy || app.DragActive) return;
+            app.EndSwap();
             var btn=ParentButton(e.OriginalSource);
             var item=btn==null ? null : btn.Tag as Entry;
             var labels=new List<string>(); var handlers=new List<Action>();
             Action<string,Action> option=(text,click)=> { labels.Add(text);handlers.Add(click); };
+            if(recycleButton!=null && btn==recycleButton)
+                option("打开回收站",delegate { app.Launch(Catalog.RecycleBin()); });
             if (item!=null)
             {
                 option("打开  "+item.Name,delegate { app.Launch(item); });
+                option("交换位置",delegate { app.BeginSwap(item); });
+                if(item.Folder) option("自定义文件夹图标…",delegate { app.EditFolder(this,item); });
                 option("设置精确位置…",delegate { app.EditPosition(this,item); });
                 option("重命名入口",delegate { app.Rename(item); });
                 option(LayoutMap.ShowName(item)?"隐藏名称":"显示名称",delegate {
@@ -427,6 +532,8 @@ namespace Qibian
                 option("从栏中移除",delegate { app.Remove(item); });
                 option(null,null);
             }
+            if(Items.Count>0) option("自动排序",AutoArrange);
+            option("栏目颜色和透明度…",delegate { app.EditBarStyle(this); });
             if(item==null && Items.Count>0)
                 option("设置精确位置…",delegate { app.EditPosition(this,Items[0]); });
             option("添加到"+Label+"…",delegate { app.OpenPanel(0,vertical,this); });
@@ -486,22 +593,41 @@ namespace Qibian
 
         void Dragging(object sender, DragEventArgs e)
         {
+            app.EndSwap();
             if (collapsed) Collapse(false);
-            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
-            if (e.Effects!=DragDropEffects.None) Insertion(e.GetPosition(canvas),true);
+            var point=e.GetPosition(canvas);
+            bool bin=LayoutMap.RecycleTarget.Contains(point);
+            e.Effects=DropEffect(point,e.Data,e.AllowedEffects);
+            marker.Visibility=Visibility.Collapsed;
+            HighlightRecycle(bin && e.Effects==DragDropEffects.Move);
+            if (!bin && e.Effects==DragDropEffects.Copy) Insertion(point,true);
             e.Handled=true;
+        }
+        internal DragDropEffects DropEffect(Point point,IDataObject data,DragDropEffects allowed)
+        {
+            if (!data.GetDataPresent(DataFormats.FileDrop,false)) return DragDropEffects.None;
+            return allowed & (LayoutMap.RecycleTarget.Contains(point) ? DragDropEffects.Move : DragDropEffects.Copy);
         }
         void Dropped(object sender, DragEventArgs e)
         {
             marker.Visibility=Visibility.Collapsed;
-            int i=Insertion(e.GetPosition(canvas),false);
+            HighlightRecycle(false);
             e.Handled=true;
-            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            e.Effects=DragDropEffects.None;
+            var point=e.GetPosition(canvas);
+            var effect=DropEffect(point,e.Data,e.AllowedEffects);
+            if(effect==DragDropEffects.None) return;
+            var files=e.Data.GetData(DataFormats.FileDrop,false) as string[];
+            if (files==null || files.Length==0) return;
+            if (effect==DragDropEffects.Move)
             {
-                var files=e.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files!=null) app.AddPaths(files,this,i);
-                e.Effects=DragDropEffects.Copy;
+                // The shell operation owns the move. Don't ask the drag source
+                // to delete anything or hold the Explorer drag loop open.
+                Dispatcher.BeginInvoke(new Action(delegate { RecycleFiles(files); }));
+                return;
             }
+            app.AddPaths(files,this,Insertion(point,false));
+            e.Effects=DragDropEffects.Copy;
         }
 
         public void Collapse(bool hide)

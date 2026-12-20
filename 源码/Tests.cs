@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using System.Collections.Generic;
 
@@ -13,7 +14,7 @@ namespace Qibian
     internal class Tests
     {
         static void Check(bool ok,string message) { if (!ok) throw new Exception(message); }
-        static void Render(FrameworkElement root, double width, double height,string name)
+        static RenderTargetBitmap Render(FrameworkElement root, double width, double height,string name)
         {
             var size=new Size(width,height);
             root.Measure(size);
@@ -24,6 +25,7 @@ namespace Qibian
             var encoder=new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bmp));
             using (var f=File.Create(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,name+".png"))) encoder.Save(f);
+            return bmp;
         }
         static void TestPanel(Host app)
         {
@@ -36,7 +38,7 @@ namespace Qibian
             var scroll=(ScrollViewer)root.Children[root.Children.Count-1];
             var rows=(StackPanel)scroll.Content;
             var field=((Grid)((Border)root.Children[1]).Child).Children.OfType<TextBox>().First();
-            Check(rows.Children.Count==22,"pin list");
+            Check(rows.Children.Count==21,"pin list");
             field.Text="pycharm";
             Check(rows.Children.Count==1,"filter pins");
             field.Text="";
@@ -54,7 +56,7 @@ namespace Qibian
             var sideButton=(Button)actions.Children[0];
             sideButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(app.Prefs.Side.Contains(py) && !app.Prefs.Bottom.Contains(py),"click to pin");
-            Check(app.Files.Read().Side.Count==10,"pin immediately saved");
+            Check(app.Files.Read().Side.Count==9,"pin immediately saved");
             app.Pin(py,false,4);
             Check(app.Prefs.Bottom[4]==py,"move back");
             app.Panel=null;
@@ -91,7 +93,10 @@ namespace Qibian
                     taken.Add(hit);
                 }
                 bool side=dock==app.Side;
-                Check(taken.Count==app.Prefs.Bar(side).Count+(side?2:1),"missing pin");
+                Check(taken.Count==app.Prefs.Bar(side).Count+(side?3:1),"missing pin");
+                var bin=dock.LayoutMap.RecycleTarget;
+                Check(side ? bin==taken[1] && bin.Top>taken[0].Bottom && bin.Bottom<dock.LayoutMap.Field.Top :
+                    bin.IsEmpty,"reserved recycle target");
             }
         }
         static void CustomLayout(Host host)
@@ -261,6 +266,429 @@ namespace Qibian
             Console.WriteLine("Library import, six extra docks, name visibility, nudge, move, removal and persistence passed");
         }
 
+        static IEnumerable<T> Controls<T>(DependencyObject root) where T:DependencyObject
+        {
+            if(root is T) yield return (T)root;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                foreach(var item in Controls<T>(VisualTreeHelper.GetChild(root,i))) yield return item;
+        }
+        static void Click(Button b)
+        {
+            b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        static void TestFolderEditor(Host app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences();
+            var entry=new Entry("开发项目",@"D:\Work\开发项目",true);
+            p.Bottom.Add(entry); p.Collect(entry);
+            p.NewBar(true);
+            app.Layout();
+            Check(p.Appearance(@"D:\dsh").Symbol=="books" && p.Appearance(@"D:\大学文件").Symbol=="college","preserve old defaults");
+            var editor=new Shelf(app,4,false);
+            editor.FolderEditor(entry); editor.Place();
+            var outer=(Border)editor.Content;
+            Render(outer,editor.Width,editor.Height,"folder_editor");
+            var root=(DockPanel)outer.Child;
+            var actions=(Grid)root.Children[1];
+            var save=(Button)((StackPanel)actions.Children[1]).Children[1];
+            var input=Controls<TextBox>(outer).Single();
+            var buttons=Controls<Button>(outer).ToList();
+            var red=buttons.Single(b=>b.ToolTip as string=="珊瑚");
+            var code=buttons.Single(b=>b.ToolTip as string=="代码");
+            Click(red); Click(code);
+            Render(outer,editor.Width,editor.Height,"folder_code");
+            input.Text="123456";
+            Check(!save.IsEnabled,"character limit");
+            input.Text="项目";
+            Check(save.IsEnabled && p.FolderIcons.Count==0,"preview is temporary");
+            Render(outer,editor.Width,editor.Height,"folder_text");
+            Click(save);
+            var loaded=app.Files.Read();
+            var look=loaded.Appearance(@"d:\WORK\开发项目\");
+            Check(look.Color=="#FF8F78" && look.Symbol=="code" && look.Text=="项目","custom appearance persistence");
+            Check(loaded.Appearance(@"D:\Other\开发项目").Symbol=="none","same name different path");
+            loaded.Move(loaded.Library[0],loaded.Extras[0].Items,0);
+            Check(loaded.Appearance(loaded.Extras[0].Items[0].Target).Text=="项目","appearance follows pin");
+            var cancel=new Shelf(app,4,false);
+            cancel.FolderEditor(entry); cancel.Place();
+            Render((Border)cancel.Content,cancel.Width,cancel.Height,"folder_reopen");
+            var options=Controls<Button>((Border)cancel.Content);
+            Click(options.Single(b=>b.ToolTip as string=="书籍"));
+            Check(Controls<TextBox>((Border)cancel.Content).Single().Text=="","preset replaces text");
+            cancel.Close();
+            Check(p.Appearance(entry.Target).Text=="项目","cancel keeps style");
+            var reset=new Shelf(app,4,false);
+            reset.FolderEditor(entry); reset.Place();
+            var grid=(Grid)((DockPanel)((Border)reset.Content).Child).Children[1];
+            Click((Button)grid.Children[0]);
+            Click((Button)((StackPanel)grid.Children[1]).Children[1]);
+            Check(app.Files.Read().FolderIcons.Count==0 && p.Appearance(entry.Target).Symbol=="none","reset folder");
+            look.Color="#A1FFFF"; look.Text="C++";
+            p.SetAppearance(look); app.Files.Save(p);
+            Check(app.Files.Read().Appearance(entry.Target).Tone.Light=="#A1FFFF" && look.Tone.Ink!="#FFFFFF","custom color");
+            var icons=new StackPanel {Orientation=Orientation.Horizontal,Background=Brushes.White};
+            foreach(string test in new[]{"临时文件","dsh","dsh-save","大学文件","codex","开发项目"})
+            {
+                var icon=UI.Icon(new Entry(test,@"D:\Work\"+test,true),34,app);
+                icon.Margin=new Thickness(5); icons.Children.Add(icon);
+            }
+            Render(icons,264,44,"icons");
+            app.Prefs=saved; app.Layout();
+            Console.WriteLine("Folder colors, symbols, characters, path matching, pinning, cancel, reset and persistence passed");
+        }
+        static void TestAutoArrange(Host app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences { Size=2, Right=true };
+            app.Work=new Rect(0,0,1366,720);
+            foreach (bool side in new[]{true,false})
+            {
+                var extra=p.NewBar(side);
+                extra.Frame=new BarFrame { X=.35, Y=.4, Width=side?142:216, Height=side?228:146 };
+                app.ExtraDocks.Add(new Dock(app,side,extra));
+            }
+            foreach (var d in app.Docks)
+                for (int i=0;i<4;i++)
+                    d.Items.Add(new Entry("item"+i,d.Label+i,true) {
+                        IconSize=i==3 && d.Extra==null ? 100 : 20, HideName=i==0 });
+            app.RenderBars();
+            foreach (var d in app.Docks)
+            {
+                var map=d.LayoutMap;
+                for (int i=0;i<4;i++) map.SaveTile(d.Items[i],Board.Center(map.Slots[i]));
+                var first=Board.Center(map.Slots[0]);
+                d.Items[0].ExactX=first.X+1;
+                d.Items[0].ExactY=first.Y+1;
+                d.Items.Reverse();
+            }
+            app.RenderBars();
+            var bounds=app.Docks.Select(d=>d.Body).ToArray();
+            foreach (var target in app.Docks)
+            {
+                var others=app.Docks.Where(d=>d!=target).ToArray();
+                var layouts=others.Select(d=>d.LayoutMap).ToArray();
+                var pins=others.SelectMany(d=>d.Items).ToArray();
+                var positions=pins.Select(e=>new { e.X,e.Y,e.ExactX,e.ExactY,e.IconSize,e.Layer }).ToArray();
+                target.AutoArrange();
+                Check(others.Select(d=>d.LayoutMap).SequenceEqual(layouts),"only rebuild selected bar");
+                Check(others.SelectMany(d=>d.Items).SequenceEqual(pins) &&
+                    pins.Select(e=>new { e.X,e.Y,e.ExactX,e.ExactY,e.IconSize,e.Layer }).SequenceEqual(positions),
+                    "other bar order, positions and sizes unchanged");
+                var order=new[]{"item0","item1","item2","item3"};
+                Check(target.Items.Select(e=>e.Name).SequenceEqual(order),"visual order "+target.Label);
+                Check(target.Items.All(e=>e.X==-1 && e.Y==-1 && e.ExactX==-1 && e.ExactY==-1 &&
+                    e.IconSize==0 && e.Layer==0) && target.Items[0].HideName,"clear only layout overrides");
+                Check(p.Size==2 && (target.Extra!=null || target.LayoutMap.Icons.Values.All(s=>s==39)),
+                    "current default size");
+                target.AutoArrange();
+                app.RenderBars();
+                Check(app.Docks.Select(d=>d.Body).SequenceEqual(bounds),"preserve all frames");
+                var q=app.Files.Read();
+                var side=new Board(q,true,app.Work,0);
+                var bottom=new Board(q,false,app.Work,side.Body.Width);
+                Check(side.Body==bounds[0] && bottom.Body==bounds[1],"no drift on restart");
+                var restored=q.Bars().ElementAt(app.Docks.ToList().IndexOf(target));
+                Check(restored.Select(e=>e.Name).SequenceEqual(order) &&
+                    restored.All(e=>e.IconSize==0 && !e.Precise && e.X==-1),"repeat and persist arrangement");
+            }
+            p.ResetSizes();
+            Check(p.SideFrame.MinThickness==0 && p.BottomFrame.MinThickness==0,"clear reserved space on global reset");
+            foreach(var extra in app.ExtraDocks) extra.Close();
+            app.ExtraDocks.Clear();
+            app.Prefs=saved; app.Layout();
+            Console.WriteLine("Per-dock auto arrange, wrapping, overrides, other bars and restart passed");
+        }
+        static Button FindTile(Dock dock,Entry item)
+        {
+            var canvas=(Canvas)((Border)dock.Content).Child;
+            return canvas.Children.OfType<Button>().Single(b=>b.Tag==item);
+        }
+        static void PickSwapTarget(Dock dock,Entry item)
+        {
+            var click=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+            {
+                RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent,
+                Source=item==null ? dock.Content : FindTile(dock,item)
+            };
+            dock.RaiseEvent(click);
+            Check(click.Handled,"swap consumes target click");
+        }
+        static void TestSwap(Host app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences();
+            var a=new Entry("A","a",true) { IconSize=32, X=.25, Y=.5, Layer=7 };
+            var b=new Entry("B","b",true) { IconSize=26, ExactX=200.5, ExactY=32.25, Layer=3 };
+            var c=new Entry("C","c",true);
+            var d=new Entry("D","d",true);
+            var e=new Entry("E","e",true) { HideName=true, IconSize=22, ExactX=35, ExactY=112 };
+            p.Bottom.AddRange(new[]{a,c,b});
+            p.BottomFrame.Width=380; p.BottomFrame.Height=90;
+            p.Side.Add(d);
+            var bar=p.NewBar(true);
+            bar.Frame.Width=90; bar.Frame.Height=280;
+            bar.Items.Add(e);
+            var extra=new Dock(app,true,bar);
+            app.ExtraDocks.Add(extra);
+            app.Layout();
+            var bottom=app.Bottom;
+            var map=bottom.LayoutMap;
+            var posA=map.ImageCenter(a);
+            var posB=map.ImageCenter(b);
+            var posC=map.ImageCenter(c);
+            var posE=extra.LayoutMap.ImageCenter(e);
+            app.BeginSwap(a);
+            Render((Border)bottom.Content,bottom.Width,bottom.Height,"swap_selection");
+            Check(FindTile(bottom,a).ToolTip.ToString().Contains("Esc") &&
+                FindTile(extra,e).ToolTip.ToString().Contains("交换"),"swap instructions");
+            PickSwapTarget(bottom,b);
+            Check(app.SwapSource==null && !app.DragActive && p.Bottom.SequenceEqual(new[]{b,c,a}),"same-bar slot exchange");
+            Check(bottom.LayoutMap.ImageCenter(a)==posB && bottom.LayoutMap.ImageCenter(b)==posA &&
+                bottom.LayoutMap.ImageCenter(c)==posC && a.Layer==3 && b.Layer==7 && b.X==.25 &&
+                a.IconSize==26 && b.IconSize==32 && bottom.LayoutMap.Icons[a]==26 && bottom.LayoutMap.Icons[b]==32,
+                "swap sizes with exact and proportional coordinates");
+            app.BeginSwap(a);
+            PickSwapTarget(extra,e);
+            Check(p.Bottom[2]==e && bar.Items.Single()==a && p.Side.Single()==d &&
+                extra.LayoutMap.ImageCenter(a)==posE && bottom.LayoutMap.ImageCenter(e)==posB &&
+                e.HideName && !a.HideName && e.IconSize==26 && a.IconSize==22 &&
+                extra.LayoutMap.Icons[a]==22 && bottom.LayoutMap.Icons[e]==26,"cross-dock size stays with slot");
+            app.BeginSwap(c);
+            PickSwapTarget(app.Side,d);
+            Check(bottom.LayoutMap.ImageCenter(d)==posC && p.Side.Single()==c && !d.Precise && d.X<0,
+                "default slots still responsive");
+            var read=app.Files.Read();
+            Check(read.Pins().Select(x=>x.Name).SequenceEqual(new[]{"C","B","D","E","A"}) &&
+                read.Extras[0].Items[0].ExactY==112 && read.Bottom[2].ExactX==200.5 && read.Bottom[2].HideName &&
+                read.Extras[0].Items[0].IconSize==22 && read.Bottom[2].IconSize==26 && read.Bottom[0].IconSize==32,
+                "swap saved");
+            app.BeginSwap(b); PickSwapTarget(app.Side,c);
+            Check(c.IconSize==32 && b.IconSize==0 && app.Side.LayoutMap.Icons[b]==33 &&
+                bottom.LayoutMap.Icons[c]==32,"swap with a default-size slot");
+            app.BeginSwap(c); PickSwapTarget(app.Side,b);
+            app.BeginSwap(e); PickSwapTarget(bottom,e);
+            Check(app.SwapSource==null && p.Bottom[2]==e,"repeat source cancels");
+            app.BeginSwap(e); PickSwapTarget(app.Side,null);
+            Check(app.SwapSource==null && p.Bottom[2]==e,"background cancels");
+            app.BeginSwap(e);
+            var esc=new KeyEventArgs(Keyboard.PrimaryDevice,System.Windows.Interop.HwndSource.FromHwnd(bottom.Handle),
+                Environment.TickCount,Key.Escape) { RoutedEvent=Keyboard.PreviewKeyDownEvent };
+            bottom.RaiseEvent(esc);
+            Check(esc.Handled && app.SwapSource==null && FindTile(bottom,e).ToolTip.ToString().Contains("双击"),
+                "escape resets mode");
+            Check(!p.Swap(a,new Entry("missing","missing")) && bar.Items.Single()==a &&
+                p.Bottom.SequenceEqual(new[]{b,d,e}),"missing target ignored");
+            app.ExtraDocks.Remove(extra); extra.Close();
+            app.Prefs=saved; app.Layout();
+            Console.WriteLine("Same and cross-bar swap, second click, sizes, layers, exact positions, persistence and cancellation passed");
+        }
+        static Button TextButton(DependencyObject root,string label)
+        {
+            return Controls<Button>(root).Single(b=>b.Content is TextBlock && ((TextBlock)b.Content).Text==label);
+        }
+        static void TestBarStyle(Host app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences();
+            p.SideFrame.BackgroundColor="#CCF3E7"; p.SideFrame.Transparency=14;
+            p.BottomFrame.Width=370; p.BottomFrame.Height=86;
+            foreach (var name in new[]{"临时文件","大学文件","codex","资料"})
+                p.Bottom.Add(new Entry(name,@"D:\Sample\"+name,true));
+            var bar=p.NewBar(true);
+            bar.Frame.BackgroundColor="#173398"; bar.Frame.Transparency=23;
+            var extra=new Dock(app,true,bar);
+            app.ExtraDocks.Add(extra);
+            app.Layout();
+            var dock=app.Bottom;
+            var card=(Border)dock.Content;
+            var layout=dock.LayoutMap;
+            var sideBackground=((Border)app.Side.Content).Background;
+            var extraBackground=((Border)extra.Content).Background;
+            Func<Shelf> editor=delegate {
+                var win=new Shelf(app,5,false,dock);
+                win.BarEditor(); win.Place();
+                Render((Border)win.Content,win.Width,win.Height,"bar_editor");
+                return win;
+            };
+            var panel=editor();
+            var root=(Border)panel.Content;
+            Check(Controls<ScrollViewer>(root).First().ScrollableHeight<1,"editor fits without scrolling");
+            Click(Controls<Button>(root).Single(b=>b.ToolTip as string=="深蓝"));
+            var slider=Controls<Slider>(root).Single();
+            slider.Value=27;
+            Render(root,panel.Width,panel.Height,"bar_editor_blue");
+            Render(card,dock.Width,dock.Height,"bar_blue");
+            Check(((SolidColorBrush)card.Background).Color==UI.B("#1B519A").Color &&
+                Math.Abs(card.Background.Opacity-.73)<.001 && card.Opacity==1 &&
+                Controls<TextBlock>(card).Single(t=>t.Text=="资料").Foreground.ToString()=="#FFFFFFFF",
+                "dark background has light text and independent opacity");
+            Check(p.BottomFrame.BackgroundColor==null && p.BottomFrame.Transparency==BarFrame.DefaultTransparency &&
+                dock.LayoutMap==layout && ((Border)app.Side.Content).Background==sideBackground &&
+                ((Border)extra.Content).Background==extraBackground,"live preview does not mutate preferences, layout or neighbours");
+            Click(TextButton(root,"取消"));
+            Check(card.Background is LinearGradientBrush,"cancel reverts preview");
+            panel=editor(); root=(Border)panel.Content;
+            Click(Controls<Button>(root).Single(b=>b.ToolTip as string=="深蓝"));
+            Click(TextButton(root,"全透明"));
+            var image=Render(card,dock.Width,dock.Height,"bar_clear");
+            var pixel=new byte[4];
+            image.CopyPixels(new Int32Rect(12,40,1,1),pixel,4,0);
+            Check(card.Background.Opacity==0 && pixel[3]==1 && FindTile(dock,p.Bottom[0]).Opacity==1,
+                "transparent bar keeps a clickable canvas and opaque icons");
+            Click(TextButton(root,"不透明"));
+            Check(card.Background.Opacity==1,"opaque endpoint");
+            Click(TextButton(root,"半透明")); Click(TextButton(root,"保存"));
+            var read=app.Files.Read();
+            Check(read.BottomFrame.BackgroundColor=="#1B519A" && read.BottomFrame.Transparency==50 &&
+                read.SideFrame.BackgroundColor=="#CCF3E7" && read.SideFrame.Transparency==14 &&
+                read.Extras[0].Frame.BackgroundColor=="#173398" && read.Extras[0].Frame.Transparency==23,
+                "independent side, bottom and extra appearances persisted");
+            dock.Build(app.Side.Body.Width);
+            Check(card.Background is SolidColorBrush && card.Background.Opacity==.5,"appearance survives layout change");
+            panel=editor(); root=(Border)panel.Content;
+            Click(TextButton(root,"恢复默认"));
+            Check(card.Background is LinearGradientBrush,"preview reset");
+            panel.Close();
+            Check(card.Background is SolidColorBrush && card.Background.Opacity==.5,"closing rolls back unsaved reset");
+            panel=editor(); root=(Border)panel.Content;
+            Click(TextButton(root,"恢复默认")); Click(TextButton(root,"保存"));
+            read=app.Files.Read();
+            Check(read.BottomFrame.BackgroundColor==null && read.BottomFrame.Transparency==BarFrame.DefaultTransparency &&
+                read.BottomFrame.Width==370 && read.Extras[0].Frame.Transparency==23,"reset only the chosen bar appearance");
+            Check(new BarStyle("not-a-color",144).Hex==null && new BarStyle("#ededed",144).Transparency==100,
+                "invalid style fallback");
+            app.ExtraDocks.Remove(extra); extra.Close();
+            app.Prefs=saved; app.Layout();
+            Console.WriteLine("Bar palette, transparency endpoints, preview, cancel, reset, isolation and restart passed");
+        }
+        static void TestRecycleBin(TestHost app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences();
+            var file=Path.Combine(app.Files.Root,"bin-preserve.txt");
+            File.WriteAllText(file,"keep my document");
+            var doc=Entry.FromFile(file);
+            var folder=Entry.FromFile(app.Files.Root);
+            var application=Entry.FromFile(typeof(Tests).Assembly.Location);
+            p.Side.Add(doc);
+            p.Bottom.Add(folder);
+            var added=p.NewBar(false);
+            added.Items.Add(application);
+            var extra=new Dock(app,false,added);
+            app.ExtraDocks.Add(extra);
+            app.Layout();
+            var side=app.Side;
+            var card=(Border)side.Content;
+            var button=((Canvas)card.Child).Children.OfType<Button>().Single(b=>
+                (b.ToolTip as string ?? "").StartsWith("双击打开回收站"));
+            var target=Board.Center(side.LayoutMap.RecycleTarget);
+            var input=new DataObject(DataFormats.FileDrop,new[]{file});
+            Check(side.DropEffect(target,input,DragDropEffects.All)==DragDropEffects.Move &&
+                side.DropEffect(target,input,DragDropEffects.Copy)==DragDropEffects.None &&
+                side.DropEffect(target,new DataObject(DataFormats.Text,"text"),DragDropEffects.All)==DragDropEffects.None,
+                "bin only accepts movable shell files");
+            Check(side.DropEffect(Board.Center(side.LayoutMap.Field),input,DragDropEffects.All)==DragDropEffects.Copy &&
+                extra.DropEffect(target,input,DragDropEffects.All)==DragDropEffects.Copy,
+                "ordinary drop still pins");
+            button.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left) {
+                RoutedEvent=Control.MouseDoubleClickEvent });
+            Check(app.LastLaunch!=null && app.LastLaunch.Same(Catalog.RecycleBin().Target),"open system recycle bin");
+            side.HighlightRecycle(true,true);
+            Render(card,side.Width,side.Height,"recycle_remove");
+            Check(Controls<TextBlock>(card).Any(t=>t.Text=="移除"),"unpin feedback");
+            side.HighlightRecycle(true);
+            Check(Controls<TextBlock>(card).Any(t=>t.Text=="回收"),"file drop feedback");
+            side.HighlightRecycle(false);
+            Render(card,side.Width,side.Height,"recycle_idle");
+            Check(!side.ReturnPinToLibrary(folder) && side.ReturnPinToLibrary(doc) &&
+                app.Bottom.ReturnPinToLibrary(folder) && extra.ReturnPinToLibrary(application),"return from all bars");
+            app.Changed();
+            var q=app.Files.Read();
+            Check(!q.Pins().Any() && q.Library.Count==3 && File.ReadAllText(file)=="keep my document" &&
+                File.Exists(application.Target) && Directory.Exists(folder.Target) &&
+                side.LayoutMap.RecycleTarget.Contains(target),"pin removal keeps targets, library and fixed bin");
+            var guard=new RecycleBin.RecycleOnly();
+            Check(guard.PreDeleteItem(0,IntPtr.Zero)<0 && guard.PreDeleteItem(0x80,IntPtr.Zero)==0,
+                "veto non-recycling delete operations");
+            try
+            {
+                RecycleBin.LocalPath(Path.GetPathRoot(file));
+                throw new Exception("accepted drive root");
+            }
+            catch(IOException) { Check(File.Exists(file),"reject drive root"); }
+            var profile=new Preferences();
+            profile.SideFrame.X=0; profile.SideFrame.Y=.5204081632653067;
+            for (int i=0;i<10;i++) profile.Side.Add(new Entry("pin"+i,"path"+i,true));
+            var neighbour=profile.NewBar(false);
+            neighbour.Frame=new BarFrame {Width=290.8,Height=74,X=.0027473,Y=.9112426};
+            var screen=new Rect(0,0,2048,1104);
+            var primary=new Board(profile,true,screen,0);
+            var below=new Board(profile,false,screen,0,neighbour);
+            Check(primary.Body.Height==734 && !primary.Body.IntersectsWith(below.Body) &&
+                primary.Icons.Values.All(size=>size==33) && primary.Captions.Count==10,
+                "keep side dimensions, labels, icon size and gap above horizontal bar");
+            app.ExtraDocks.Remove(extra); extra.Close();
+            app.Prefs=saved; app.Layout();
+            Console.WriteLine("Recycle button, file drop routing, safe pin removal, rejection and persistence passed");
+        }
+        static bool Above(IntPtr higher,IntPtr lower)
+        {
+            var current=higher;
+            for(int i=0;i<4096;i++)
+            {
+                current=Native.GetWindow(current,2);
+                if(current==lower) return true;
+                if(current==IntPtr.Zero || current==higher) break;
+            }
+            return false;
+        }
+
+        static void DesktopLayer(Host app)
+        {
+            var regular=new Window { Width=140,Height=120,Left=-30000,Top=-30000,
+                ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None };
+            var extra=app.Prefs.NewBar(false);
+            var third=new Dock(app,false,extra);
+            app.ExtraDocks.Add(third);
+            app.Layout();
+            try
+            {
+                regular.Show();
+                var normal=new System.Windows.Interop.WindowInteropHelper(regular).Handle;
+                foreach(var d in app.Docks)
+                {
+                    d.Left=-30000; d.Top=-30000;
+                    d.Show();
+                    Check(!d.Topmost && !d.ShowActivated && Above(normal,d.Handle),"initial desktop layer "+d.Label);
+                    Native.SetWindowPos(d.Handle,IntPtr.Zero,0,0,0,0,0x13);
+                    Check(Above(normal,d.Handle),"front request intercepted "+d.Label);
+                    d.Activate();
+                    Check(Above(normal,d.Handle),"activation raised "+d.Label);
+                    d.Left-=10;
+                    Check(Above(normal,d.Handle),"drag raised "+d.Label);
+                    d.Hide(); d.Show();
+                    Check(Above(normal,d.Handle),"restore raised "+d.Label);
+                }
+                // Simulate a shell operation that bypasses WM_WINDOWPOSCHANGING.
+                Native.SetWindowPos(app.Side.Handle,IntPtr.Zero,0,0,0,0,0x0413);
+                app.CheckDesktopLayer();
+                Check(app.Docks.All(d=>Above(normal,d.Handle)),"recover desktop layer");
+                var panel=new Shelf(app,1,true);
+                panel.Left=-30000; panel.Top=-30000; panel.Show();
+                var ph=new System.Windows.Interop.WindowInteropHelper(panel).Handle;
+                Check(!panel.Topmost && app.Docks.All(d=>Above(ph,d.Handle)),"interactive panel above bars");
+                panel.Close();
+                Console.WriteLine("Window Z order passed for side, bottom, extra, activation, move, restore, shell recovery, panel");
+            }
+            finally
+            {
+                foreach(var d in app.Docks) d.Hide();
+                app.ExtraDocks.Remove(third); third.Close();
+                app.Prefs.RemoveBar(extra); regular.Close();
+            }
+        }
+
         [STAThread] public static int Main()
         {
             try
@@ -275,7 +703,8 @@ namespace Qibian
                 var p=app.Prefs;
                 Console.WriteLine("Side: "+String.Join(" | ",p.Side.Select(x=>x.Name)));
                 Console.WriteLine("Bottom: "+String.Join(" | ",p.Bottom.Select(x=>x.Name)));
-                Check(p.Side.Count==9 && p.Bottom.Count==13,"expected original desktop");
+                Check(p.Side.Count==8 && p.Bottom.Count==13 && p.Find(Catalog.RecycleBin().Target)==null,
+                    "expected original desktop with one fixed recycle bin");
                 Console.WriteLine("Catalog: "+Catalog.Read().Count);
                 int bad=0;
                 foreach (var e in p.Pins().Where(x=>!x.Folder))
@@ -303,12 +732,18 @@ namespace Qibian
                 TestPanel(app);
                 Precision(app);
                 TestColumns(app);
+                TestFolderEditor(app);
+                TestAutoArrange(app);
+                TestSwap(app);
+                TestBarStyle(app);
+                TestRecycleBin(app);
+                DesktopLayer(app);
                 Check(app.Files.Root==dir,"isolated files");
                 var pin=p.Side[1];
                 p.Move(pin,false,2);
                 Check(p.Bottom[2]==pin && !p.Side.Contains(pin),"cross-dock move");
                 p.Move(pin,false,7);
-                Check(p.Bottom[6]==pin && p.Pins().Count()==22,"reorder");
+                Check(p.Bottom[6]==pin && p.Pins().Count()==21,"reorder");
                 p.Move(pin,true,1);
                 app.Files.Save(p);
                 var p2=app.Files.Read();
@@ -330,6 +765,8 @@ namespace Qibian
         }
         sealed class TestHost : Host
         {
+            internal Entry LastLaunch;
+            public override void Launch(Entry item) { LastLaunch=item; }
             protected override void OnStartup(StartupEventArgs e) {}
         }
     }

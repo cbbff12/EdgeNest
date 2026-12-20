@@ -23,8 +23,16 @@ namespace Qibian
         [DllImport("user32.dll")] static extern bool SystemParametersInfo(int action, int param, out Box value, int update);
         [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool GetCursorPos(out Pixel p);
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pixel point);
+        public static bool UnderCursor(IntPtr window)
+        {
+            Pixel p;
+            return GetCursorPos(out p) && WindowFromPoint(p)==window;
+        }
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Box b);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string kind,string title);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] internal static extern bool RegisterHotKey(IntPtr h, int id, int mod, int key);
@@ -33,6 +41,10 @@ namespace Qibian
         [DllImport("user32.dll")] internal static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, int flags);
+        [DllImport("user32.dll")] internal static extern IntPtr GetWindow(IntPtr h,uint command);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int index, int value);
         [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
@@ -64,6 +76,91 @@ namespace Qibian
         }
         public static readonly int Wake = RegisterWindowMessage("Qibian.Launcher.Wake.2026.1");
         static readonly int Pid = Process.GetCurrentProcess().Id;
+
+        const int NoSize=1, NoMove=2, NoZOrder=4, NoActivate=0x10, Showing=0x40, NoOwnerZOrder=0x200;
+        static readonly IntPtr Bottom=new IntPtr(1);
+        const uint NextWindow=2,PreviousWindow=3;
+        const int ExtendedStyle=-20,TopmostStyle=8;
+
+        // Show Desktop raises Explorer's desktop above ordinary windows.
+        // Follow the window that hosts the desktop icons, never the taskbar.
+        internal static IntPtr DesktopHost()
+        {
+            var shell=GetShellWindow();
+            if(shell==IntPtr.Zero || FindWindowEx(shell,IntPtr.Zero,"SHELLDLL_DefView",null)!=IntPtr.Zero)
+                return shell;
+            uint shellPid;
+            GetWindowThreadProcessId(shell,out shellPid);
+            IntPtr worker=IntPtr.Zero;
+            for(int i=0;i<128;i++)
+            {
+                worker=FindWindowEx(IntPtr.Zero,worker,"WorkerW",null);
+                if(worker==IntPtr.Zero) break;
+                uint pid;
+                GetWindowThreadProcessId(worker,out pid);
+                if(pid==shellPid && IsWindowVisible(worker) &&
+                    FindWindowEx(worker,IntPtr.Zero,"SHELLDLL_DefView",null)!=IntPtr.Zero)
+                    return worker;
+            }
+            return shell;
+        }
+
+        static IntPtr DesktopPredecessor(IntPtr dock)
+        {
+            var desk=DesktopHost();
+            if(desk==IntPtr.Zero || !IsWindowVisible(desk)) return Bottom;
+            var above=GetWindow(desk,PreviousWindow);
+            // Never promote a dock into the always-on-top band.
+            if(above!=IntPtr.Zero && (GetWindowLong(above,ExtendedStyle)&TopmostStyle)!=0)
+                return IntPtr.Zero; // HWND_TOP within the normal band
+            return above;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct WindowPos
+        {
+            public IntPtr Window, After;
+            public int X, Y, Width, Height, Flags;
+        }
+
+        public static void KeepDockBelow(IntPtr data)
+        {
+            if(data==IntPtr.Zero) return;
+            var pos=(WindowPos)Marshal.PtrToStructure(data,typeof(WindowPos));
+            if((pos.Flags & (NoZOrder|Showing))==NoZOrder) return;
+            // Preserve activation so a selected icon can still receive arrow keys.
+            pos.After=DesktopPredecessor(pos.Window);
+            pos.Flags|=NoOwnerZOrder;
+            if(pos.After==pos.Window) pos.Flags|=NoZOrder;
+            else pos.Flags&=~NoZOrder;
+            Marshal.StructureToPtr(pos,data,false);
+        }
+
+        public static void Lower(IntPtr h)
+        {
+            var after=DesktopPredecessor(h);
+            if(after!=h)
+                SetWindowPos(h,after,0,0,0,0,NoMove|NoSize|NoActivate|NoOwnerZOrder);
+        }
+
+        public static bool NeedsPlacement(IntPtr dock,HashSet<IntPtr> docks,IntPtr desktop)
+        {
+            if(IsIconic(dock)) { ShowWindow(dock,4); return true; } // SW_SHOWNOACTIVATE
+            // Stop at the desktop: when it is raised, the windows below it
+            // must not pull the docks back down behind the desktop.
+            IntPtr next=dock;
+            for(int i=0;i<1024;i++)
+            {
+                next=GetWindow(next,NextWindow);
+                if(next==desktop) return false;
+                if(next==IntPtr.Zero || next==dock) return desktop!=IntPtr.Zero;
+                if(docks.Contains(next) || !IsWindowVisible(next) || IsIconic(next)) continue;
+                var cls=new StringBuilder(64);
+                GetClassName(next,cls,cls.Capacity);
+                if(cls.ToString()=="Progman" || cls.ToString()=="WorkerW") continue;
+                return true;
+            }
+            return false;
+        }
 
         public static void Tool(IntPtr h, bool noActivate)
         {
@@ -205,6 +302,7 @@ namespace Qibian
             waiting.Add(e.Target, new List<Action<ImageSource>> {apply});
             queue.Add(e);
         }
+        public void Invalidate(Entry item) { cache.Remove(item.Target); }
         void Loop()
         {
             foreach (Entry e in queue.GetConsumingEnumerable())
