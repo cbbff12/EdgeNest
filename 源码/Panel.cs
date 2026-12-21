@@ -41,7 +41,7 @@ namespace Qibian
             anchorDock=anchor ?? (side?app.Side:app.Bottom);
             destination=anchorDock;
             UI.Configure(this,page==0 ? "栖边 · 应用库" : page==1 ? "栖边 · 设置" : page==3 ? "栖边 · 设置精确位置" :
-                page==4 ? "栖边 · 文件夹图标" : page==5 ? "栖边 · 栏目外观" : "栖边 · 重命名",true);
+                page==4 ? "栖边 · 文件夹图标" : page==5 ? "栖边 · 栏目外观" : page>=6 ? "栖边 · 栏目布局" : "栖边 · 重命名",true);
             card=UI.Card(22,false);
             card.Margin=new Thickness(12); card.Padding=new Thickness(18,15,18,17);
             card.Child=root; Content=card;
@@ -61,7 +61,8 @@ namespace Qibian
         public void Place()
         {
             var work=app.Work;
-            double want=Page==0 ? 670 : Page==1 ? 667 : Page==3 ? 356 : Page==4 ? 562 : Page==5 ? 350 : 228;
+            double want=Page==0 ? 670 : Page==1 ? 667 : Page==3 ? 356 : Page==4 ? 562 : Page==5 ? 350 :
+                Page==6 ? 358 : Page==7 ? (creatingGrid?323:372) : 228;
             Width=Math.Min(Page==0 ? 465 : Page==4 ? 422 : 408,work.Width-4);
             Height=Math.Min(want,work.Height-8);
             Rect anchor=anchorDock.Body;
@@ -414,7 +415,7 @@ namespace Qibian
             var p=app.Prefs;
             var items=new StackPanel();
             var pos=Choice(new [] {"左侧","右侧"},p.Right ? 1 : 0,delegate(int i) {
-                p.Right=i==1; p.SideFrame.X=-1; app.Changed(); Settings();
+                p.Right=i==1; p.SideFrame.X=-1; p.SideFrame.Corner=0; app.Changed(); Settings();
             });
             pos.Width=164;
             items.Children.Add(Setting("侧栏位置",pos));
@@ -441,7 +442,7 @@ namespace Qibian
             if (p.Hotkey && !app.HotkeyActive) items.Children.Add(UI.Text("快捷键已被其他程序占用",12,"#BE6629"));
             items.Children.Add(UI.Rule(7));
             var restore=new UniformGrid {Rows=1,Margin=new Thickness(0,5,0,9)};
-            var sizeReset=UI.ActionButton("\uE777","恢复原大小",app.ResetSizes);
+            var sizeReset=UI.ActionButton("\uE777","恢复全部原大小",app.ResetSizes);
             var positionReset=UI.ActionButton("\uE7B5","恢复默认位置",app.ResetPositions);
             sizeReset.ToolTip="重置所有栏和图标的尺寸，保留自定义位置";
             positionReset.ToolTip="清除手动摆放的位置，保留尺寸和固定的入口";
@@ -456,6 +457,9 @@ namespace Qibian
                 b.Margin=vertical?new Thickness(4,0,0,0):new Thickness(0,0,4,0);
                 create.Children.Add(b);
             }
+            var gridButton=UI.ActionButton("\uE710","新建网格栏",delegate { app.EditLayout(app.Side,7,true); });
+            gridButton.Margin=new Thickness(5,0,0,0);
+            create.Children.Add(gridButton);
             items.Children.Add(create);
             var appearance=new UniformGrid { Rows=1,Margin=new Thickness(0,0,0,7) };
             foreach (var dock in new[]{app.Side,app.Bottom})
@@ -468,13 +472,14 @@ namespace Qibian
             foreach(var extra in app.ExtraDocks)
             {
                 var row=Setting(extra.Label,UI.HStack(
+                    Small("\uE80A","更改栏目形式和行列数",delegate { app.EditLayout(extra,7); }),
                     Small("\uE790","栏目颜色和透明度",delegate { app.EditBarStyle(extra); }),
                     Small("\uE8A7","定位栏目",delegate { Close(); extra.Collapse(false); extra.Activate(); }),
                     Small("\uE70F","重命名栏目",delegate { app.RenameBar(extra); }),
                     Small("\uE74D","移除栏目",delegate { app.DeleteBar(extra); })));
                 items.Children.Add(row);
             }
-            var guide=UI.Text("单击选中后用方向键微调，双击打开。右键可切换名称显示。拖图标右下角缩放，拖空白处移动整栏。",12.5,UI.Soft);
+            var guide=UI.Text("直接拖动图标，双击打开。网格栏内拖到占用格会交换位置。单击选中后可滚轮缩放或用方向键微调。按住 Alt 拖动可移动整栏。",12.5,UI.Soft);
             guide.TextWrapping=TextWrapping.Wrap;
             guide.LineHeight=21;
             guide.Margin=new Thickness(2,3,2,12);

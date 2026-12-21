@@ -223,6 +223,12 @@ namespace Qibian
         {
             if (system)
             {
+                if (StartItems.IsApp(path))
+                {
+                    Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(
+                        Environment.SpecialFolder.Windows),"explorer.exe"),"\""+path+"\"") {UseShellExecute=true});
+                    return;
+                }
                 foreach (var e in Catalog.SystemItems())
                     if (e.Same(path))
                     {

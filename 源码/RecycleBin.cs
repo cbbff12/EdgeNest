@@ -51,7 +51,7 @@ namespace Qibian
 
         internal bool ReturnPinToLibrary(Entry item)
         {
-            if (item==null || !Items.Remove(item)) return false;
+            if (item==null || !Items.Contains(item) || !app.Prefs.RemovePin(item)) return false;
             app.Prefs.Collect(item);
             return true;
         }

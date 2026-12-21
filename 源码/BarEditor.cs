@@ -43,7 +43,7 @@ namespace Qibian
     {
         readonly List<TextBlock> barText=new List<TextBlock>();
         readonly SolidColorBrush labelInk=new SolidColorBrush(), softInk=new SolidColorBrush(),
-            accent=new SolidColorBrush(), gripInk=new SolidColorBrush(), separator=new SolidColorBrush();
+            accent=new SolidColorBrush(), separator=new SolidColorBrush();
         readonly DropShadowEffect textShadow=new DropShadowEffect {
             Color=Colors.Black, Opacity=.95, BlurRadius=3, ShadowDepth=1, Direction=270 };
         BarStyle previewStyle;
@@ -77,7 +77,6 @@ namespace Qibian
             labelInk.Color=UI.B(light ? "#FFFFFF" : UI.Ink).Color;
             softInk.Color=UI.B(light ? "#F0F6FF" : style.Hex==null ? UI.Soft : "#364763").Color;
             accent.Color=UI.B(light ? "#F4F8FF" : UI.Blue).Color;
-            gripInk.Color=UI.B(light ? "#DAE5FA" : "#7287AB").Color;
             separator.Color=UI.B(light ? "#80FFFFFF" : "#CCD7E8").Color;
             separator.Opacity=strength;
             foreach (var text in barText) text.Effect=overWallpaper ? textShadow : null;

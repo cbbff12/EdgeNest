@@ -15,7 +15,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("栖边")]
 [assembly: AssemblyDescription("支持自定义栏目的桌面启动器")]
-[assembly: AssemblyVersion("1.10.0.0")]
+[assembly: AssemblyVersion("1.12.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Qibian
@@ -105,6 +105,7 @@ namespace Qibian
             menu.Items.Add("栖边设置",null,delegate { ToggleSettings(); });
             menu.Items.Add("新建横栏",null,delegate { NewBar(false); });
             menu.Items.Add("新建竖栏",null,delegate { NewBar(true); });
+            menu.Items.Add("新建网格栏…",null,delegate { EditLayout(Side,7,true); });
             showItem = new Forms.ToolStripMenuItem("暂时隐藏所有栏");
             showItem.Click+=delegate { if (hidden) ShowBars(); else HideBars(); };
             menu.Items.Add(showItem);
@@ -185,7 +186,7 @@ namespace Qibian
             foreach(var dock in ExtraDocks)
             {
                 dock.Build(0);
-                if (dock.Frame.X<0 && dock.Frame.Y<0)
+                if (dock.Frame.Corner==0 && dock.Frame.X<0 && dock.Frame.Y<0)
                 {
                     PlaceNew(dock);
                     dock.Build(0);
@@ -219,11 +220,11 @@ namespace Qibian
             }
             dock.LayoutMap.SaveFrame(best,false);
         }
-        public void NewBar(bool vertical)
+        public void NewBar(bool vertical,int rows=0,int columns=0)
         {
             ClosePanel();
             ShowBars();
-            var bar=Prefs.NewBar(vertical);
+            var bar=Prefs.NewBar(vertical,rows,columns);
             var dock=new Dock(this,vertical,bar);
             ExtraDocks.Add(dock);
             RenderBars(); Save(); dock.Show();
@@ -236,6 +237,18 @@ namespace Qibian
             ClosePanel();
             Prefs.RemoveBar(dock.Extra);
             ExtraDocks.Remove(dock); dock.Close(); Changed();
+        }
+
+        public void EditLayout(Dock dock,int page,bool create=false)
+        {
+            if(page==7 && !create && dock.Extra==null) return;
+            ClosePanel();
+            if(hidden) ShowBars();
+            dock.Collapse(false);
+            Panel=new Shelf(this,page,dock.Vertical,dock);
+            if(page==6) Panel.BarPosition(); else Panel.BarForm(create);
+            Panel.Place(); Panel.Show(); Panel.Activate();
+            Native.SetForegroundWindow(new System.Windows.Interop.WindowInteropHelper(Panel).Handle);
         }
 
         public void EditBarStyle(Dock dock)
@@ -363,17 +376,21 @@ namespace Qibian
         }
         public void AddPaths(string[] paths,Dock dock,int position)
         {
-            foreach (var path in paths)
-            {
-                if (!File.Exists(path) && !Directory.Exists(path)) continue;
-                var existing=Prefs.Find(path);
-                if (existing!=null && dock!=null && dock.Items.Contains(existing)) continue;
+            AddEntries(paths.Where(path=>File.Exists(path) || Directory.Exists(path)).Select(path=>{
                 var entry=Entry.FromFile(path);
                 string ext=Path.GetExtension(path).ToLowerInvariant();
                 if (!entry.Folder && ext!=".lnk" && ext!=".exe" && ext!=".url" && ext!=".appref-ms")
                     entry.Name=Path.GetFileName(path);
-                if (existing!=null) entry=existing;
-                else entry=Prefs.Library.FirstOrDefault(x=>x.Same(path)) ?? entry;
+                return entry;
+            }),dock,position);
+        }
+        public void AddEntries(IEnumerable<Entry> entries,Dock dock,int position)
+        {
+            foreach (var imported in entries)
+            {
+                var existing=Prefs.Find(imported.Target);
+                if (existing!=null && dock!=null && dock.Items.Contains(existing)) continue;
+                var entry=existing ?? Prefs.Library.FirstOrDefault(x=>x.Same(imported.Target)) ?? imported;
                 Files.Keep(entry);
                 if (dock==null) Prefs.Collect(entry);
                 else Prefs.Move(entry,dock.Items,position);
@@ -383,7 +400,7 @@ namespace Qibian
         }
         public void Remove(Entry e)
         {
-            foreach (var bar in Prefs.Bars()) bar.Remove(e);
+            Prefs.RemovePin(e);
             Changed();
         }
         public void Rename(Entry e)

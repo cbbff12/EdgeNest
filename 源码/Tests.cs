@@ -440,8 +440,8 @@ namespace Qibian
             var posE=extra.LayoutMap.ImageCenter(e);
             app.BeginSwap(a);
             Render((Border)bottom.Content,bottom.Width,bottom.Height,"swap_selection");
-            Check(FindTile(bottom,a).ToolTip.ToString().Contains("Esc") &&
-                FindTile(extra,e).ToolTip.ToString().Contains("交换"),"swap instructions");
+            Check(FindTile(bottom,a).ToolTip.ToString()=="A" &&
+                FindTile(extra,e).ToolTip.ToString()=="E","only names on hover during swap");
             PickSwapTarget(bottom,b);
             Check(app.SwapSource==null && !app.DragActive && p.Bottom.SequenceEqual(new[]{b,c,a}),"same-bar slot exchange");
             Check(bottom.LayoutMap.ImageCenter(a)==posB && bottom.LayoutMap.ImageCenter(b)==posA &&
@@ -475,7 +475,7 @@ namespace Qibian
             var esc=new KeyEventArgs(Keyboard.PrimaryDevice,System.Windows.Interop.HwndSource.FromHwnd(bottom.Handle),
                 Environment.TickCount,Key.Escape) { RoutedEvent=Keyboard.PreviewKeyDownEvent };
             bottom.RaiseEvent(esc);
-            Check(esc.Handled && app.SwapSource==null && FindTile(bottom,e).ToolTip.ToString().Contains("双击"),
+            Check(esc.Handled && app.SwapSource==null && FindTile(bottom,e).ToolTip.ToString()=="E",
                 "escape resets mode");
             Check(!p.Swap(a,new Entry("missing","missing")) && bar.Items.Single()==a &&
                 p.Bottom.SequenceEqual(new[]{b,d,e}),"missing target ignored");
@@ -632,6 +632,233 @@ namespace Qibian
             app.Prefs=saved; app.Layout();
             Console.WriteLine("Recycle button, file drop routing, safe pin removal, rejection and persistence passed");
         }
+        static Point DropPoint(Dock dock,long cell)
+        {
+            var r=dock.LayoutMap.CellRect(cell);
+            // Deliberately aim near one corner, not the centre.
+            return new Point(dock.Body.X+1+r.Left+.81*r.Width,dock.Body.Y+1+r.Top+.17*r.Height);
+        }
+        static void TestGridMoves(Host app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences();
+            var grid=p.NewBar(false,3,3);
+            var other=p.NewBar(false,2,2);
+            var dock=new Dock(app,false,grid);
+            var second=new Dock(app,false,other);
+            app.ExtraDocks.Add(dock); app.ExtraDocks.Add(second);
+            var items=Enumerable.Range(0,6).Select(i=>new Entry("图标"+(i+1),"cell-"+i,true)).ToArray();
+            var a=items[0]; var b=items[1];
+            a.IconSize=24; b.IconSize=37;
+            grid.Items.AddRange(items);
+            var extra=new Entry("另一栏","other-grid",true){ IconSize=28 };
+            other.Items.Add(extra);
+            app.Layout();
+            var initial=dock.LayoutMap;
+            var bounds=dock.Body;
+            Check(initial.CellAt(initial.Field.BottomRight)==8 && initial.CellAt(new Point(0,0))==-1,
+                "grid hit testing including last cell");
+            dock.MoveInto(a,DropPoint(dock,7)); app.Changed();
+            var map=dock.LayoutMap;
+            Check(map.Occupant(0)==null && map.Occupant(7)==a && a.GridCell==7 &&
+                map.ImageCenter(a)==Board.Center(map.CellRect(7))+new Vector(1,1),"snap image to centre and leave hole");
+            Check(items.Skip(1).All(e=>map.Tiles[e]==initial.Tiles[e]),"moving to empty cell keeps neighbours stationary");
+            dock.MoveInto(a,DropPoint(dock,1)); app.Changed();
+            map=dock.LayoutMap;
+            Check(map.Occupant(7)==b && map.Occupant(1)==a && a.IconSize==37 && b.IconSize==24 &&
+                items.Skip(2).All(e=>map.Tiles[e]==initial.Tiles[e]),"occupied cell swaps only the pair, retaining slot sizes");
+            dock.MoveInto(items[4],DropPoint(dock,8)); app.Changed();
+            Check(dock.LayoutMap.Occupant(4)==null && dock.LayoutMap.Occupant(5)==items[5],"middle hole stays open");
+            Render((Border)dock.Content,dock.Width,dock.Height,"sparse_grid");
+            var restored=app.Files.Read();
+            foreach(var work in new[]{app.Work,new Rect(-600,0,600,450)})
+            {
+                var board=new Board(restored,false,work,0,restored.Extras[0]);
+                Check(board.Occupant(0)==null && board.Occupant(4)==null && board.Occupant(8).Name==items[4].Name &&
+                    board.Occupant(1).Name==a.Name && board.Occupant(7).Name==b.Name,
+                    "holes and swapped cells survive reload at different resolution");
+            }
+            dock.MoveInto(extra,DropPoint(dock,7)); app.Changed();
+            Check(second.LayoutMap.Occupant(0)==b && dock.LayoutMap.Occupant(7)==extra &&
+                extra.IconSize==24 && b.IconSize==28,"cross-grid swap");
+            second.MoveInto(items[2],DropPoint(second,3)); app.Changed();
+            Check(dock.LayoutMap.Occupant(2)==null && second.LayoutMap.Occupant(3)==items[2] &&
+                dock.LayoutMap.Occupant(8)==items[4] && dock.Body==bounds,"cross-grid move leaves original cell vacant");
+            app.Remove(a);
+            Check(dock.LayoutMap.Occupant(1)==null && dock.LayoutMap.Occupant(8)==items[4],"removal keeps independent cells");
+            var added=new Entry("新入口","add-in-gap",true);
+            app.AddEntries(new[]{added},dock,4);
+            Check(dock.LayoutMap.Occupant(4)==added && dock.LayoutMap.Occupant(0)==null,"external pin targets specified gap");
+            dock.ChangeForm(false,4,4);
+            Check(dock.LayoutMap.Occupant(10)==items[4] && dock.LayoutMap.Occupant(5)==added &&
+                dock.LayoutMap.Occupant(0)==null,"expanding grid preserves row and column");
+            dock.AutoArrange();
+            Check(Enumerable.Range(0,grid.Items.Count).All(i=>dock.LayoutMap.Occupant(i)!=null) &&
+                dock.Items.All(e=>e.IconSize==0),"explicit auto-arrange compacts gaps");
+            for(int i=0;i<3;i++) app.Pin(new Entry("新图标","over"+i,true),second,Int32.MaxValue);
+            var last=second.LayoutMap.Occupant(4);
+            var held=second.Body;
+            app.Remove(last);
+            Check(second.Body==held && second.LayoutMap.GridRows==3,"removing from overflow row keeps other rows steady");
+            second.ResetBarSize();
+            Check(second.LayoutMap.GridRows==2,"reset clears reserved empty row");
+            foreach(var d in app.ExtraDocks) d.Close();
+            app.ExtraDocks.Clear(); app.Prefs=saved; app.Layout();
+            Console.WriteLine("Grid centre snap, occupied swaps, gaps, cross-grid moves, resize, restart and explicit compaction passed");
+        }
+        static void TestLayoutTools(Host app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences();
+            var grid=p.NewBar(false,2,3);
+            var gridDock=new Dock(app,false,grid);
+            app.ExtraDocks.Add(gridDock);
+            for(int i=0;i<6;i++) grid.Items.Add(new Entry("图标"+i,"grid"+i,true));
+            var doc=new Entry("文档",@"D:\Tests\完整的文档名称.txt");
+            p.Bottom.Add(doc);
+            p.Bottom.Add(new Entry("第二个","second",true){IconSize=41,ExactX=170,ExactY=36});
+            p.BottomFrame.Width=423; p.BottomFrame.Height=114;
+            p.Side.Add(new Entry("侧栏","rail",true){IconSize=86});
+            app.Layout();
+            var bottom=app.Bottom;
+            var map=gridDock.LayoutMap;
+            Check(map.GridRows==2 && map.GridColumns==3 && map.Slots[0].Left==map.Slots[3].Left &&
+                map.Slots[2].Top==map.Slots[0].Top && map.Slots[5].Top>map.Slots[2].Top,"2 by 3 grid");
+            Render((Border)gridDock.Content,gridDock.Width,gridDock.Height,"grid_dock");
+            var button=FindTile(bottom,doc);
+            Check(button.ToolTip.ToString()=="完整的文档名称.txt" &&
+                bottom.IconGesture(doc,false,false)==Dock.Gesture.Icon && bottom.IconGesture(doc,true,false)==Dock.Gesture.Icon,
+                "plain filename and immediate drag without resize");
+            var handle=(Border)((Grid)button.Content).Children.Cast<UIElement>().Last();
+            Check(handle.Visibility==Visibility.Hidden,"no handle before selection");
+            bottom.SelectItem(doc);
+            Check(handle.Visibility==Visibility.Visible && bottom.IconGesture(doc,false,false)==Dock.Gesture.Icon &&
+                bottom.IconGesture(doc,true,false)==Dock.Gesture.IconSize,"selected drag and resize");
+            var icon=(FrameworkElement)((StackPanel)((Grid)button.Content).Children[0]).Children[0];
+            var scale=icon.RenderTransform as ScaleTransform;
+            Check(scale!=null && scale.HasAnimatedProperties,"selection starts squash and spring on icon only");
+            var old=bottom.LayoutMap.ImageCenter(doc);
+            for(int i=0;i<4;i++)
+                bottom.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,System.Windows.Interop.HwndSource.FromHwnd(bottom.Handle),
+                    Environment.TickCount,Key.Right) { RoutedEvent=Keyboard.PreviewKeyDownEvent });
+            Check(FindTile(bottom,doc)==button && Math.Abs(bottom.LayoutMap.ImageCenter(doc).X-old.X-4)<.001,
+                "same hovered control across repeated arrow keys");
+            double size=bottom.LayoutMap.Icons[doc];
+            bottom.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice,Environment.TickCount,120) {
+                RoutedEvent=Mouse.PreviewMouseWheelEvent,Source=button });
+            Check(doc.IconSize==size+4,"wheel resizes selected item");
+            var before=bottom.Body; var untouched=bottom.LayoutMap;
+            app.Side.ResetBarSize();
+            Check(untouched==bottom.LayoutMap && before==bottom.Body && p.Side[0].IconSize==0 && doc.IconSize==size+4,
+                "side reset isolated");
+            app.RenderBars();
+            Check(before==bottom.Body,"preserve bottom clearance after side reset");
+            var other=gridDock.LayoutMap;
+            bottom.ResetBarSize();
+            Check(p.BottomFrame.Width==0 && p.BottomFrame.Height==0 && bottom.Body.Width<423 &&
+                p.Bottom.All(e=>e.IconSize==0 && e.X<0 && !e.Precise && e.Layer==0) &&
+                gridDock.LayoutMap==other && p.Size==1,"single action restores bar, icon sizes and order");
+            var pos=Board.Center(gridDock.Body);
+            var displaced=gridDock.LayoutMap.Occupant(gridDock.LayoutMap.CellAt(
+                new Point(pos.X-gridDock.Body.Left-1,pos.Y-gridDock.Body.Top-1)));
+            gridDock.MoveInto(doc,pos); app.Changed();
+            Check(!p.Bottom.Contains(doc) && grid.Items.Contains(doc) && p.Bottom.Contains(displaced) &&
+                gridDock.LayoutMap.GridRows==2 && gridDock.LayoutMap.Tiles.Count==6,"cross-dock drag swaps at occupied cell");
+            app.Pin(new Entry("more","grid-overflow",true),gridDock,Int32.MaxValue);
+            Check(gridDock.LayoutMap.GridRows==3 && grid.Rows==2 && gridDock.LayoutMap.Tiles.Count==7,
+                "adding to full grid creates overflow row");
+            var make=new Shelf(app,7,false,bottom);
+            make.BarForm(true); make.Place();
+            Render((Border)make.Content,make.Width,make.Height,"new_grid");
+            make.Close();
+            var edit=new Shelf(app,7,false,gridDock);
+            edit.BarForm(false); edit.Place();
+            var panel=(Border)edit.Content;
+            Render(panel,edit.Width,edit.Height,"change_grid");
+            var counts=Controls<TextBox>(panel).ToArray();
+            counts[0].Text="0";
+            Check(!TextButton(panel,"保存形式").IsEnabled,"reject nonpositive row count");
+            counts[0].Text="3"; counts[1].Text="4";
+            Click(TextButton(panel,"保存形式"));
+            Check(grid.Rows==3 && grid.Columns==4,"configure row and column counts");
+            gridDock.ChangeForm(true,0,0);
+            Check(gridDock.Vertical && !grid.IsGrid && grid.Items.Count==7 &&
+                ((Canvas)((Border)gridDock.Content).Child).Children.OfType<Button>().Count()==8,"vertical without gear");
+            gridDock.ChangeForm(false,0,0);
+            Check(!gridDock.Vertical && !grid.IsGrid && gridDock.LayoutMap.GridRows==0,"convert to horizontal");
+            bottom.ChangeForm(true,0,0); app.Side.ChangeForm(false,4,5);
+            Check(!bottom.Vertical && app.Side.Vertical,"fixed main forms");
+            gridDock.ChangeForm(false,3,4);
+            var coords=new Shelf(app,6,false,gridDock);
+            coords.BarPosition(); coords.Place(); panel=(Border)coords.Content;
+            Render(panel,coords.Width,coords.Height,"bar_position");
+            Click(TextButton(panel,"右下角"));
+            var fields=Controls<TextBox>(panel).ToArray();
+            fields[0].Text="24.5"; fields[1].Text="30";
+            Click(TextButton(panel,"保存位置"));
+            var read=app.Files.Read();
+            var restored=read.Extras.Single();
+            Check(restored.Frame.Corner==4 && restored.Rows==3 && restored.Columns==4 && restored.Items.Count==7,
+                "grid and anchors persisted");
+            foreach(int corner in new[]{1,2,3,4})
+            {
+                restored.Frame.Corner=corner;
+                foreach(var area in new[]{new Rect(-800,20,800,600),new Rect(0,0,1920,1080)})
+                {
+                    var replay=new Board(read,false,area,0,restored);
+                    Check(Board.Offsets(area,replay.Body,corner)==new Point(24.5,30),"fixed margins across resolutions");
+                }
+            }
+            restored.Frame.OffsetX=4000;
+            var small=new Rect(0,0,420,280);
+            Check(small.Contains(new Board(read,false,small,0,restored).Body) && restored.Frame.OffsetX==4000,
+                "remote clamp keeps anchor");
+            app.ExtraDocks.Remove(gridDock); gridDock.Close();
+            app.Prefs=saved; app.Layout();
+            Console.WriteLine("Selection, wheel, stable arrows, isolated reset, cross-bar move, editable grid, form and desktop anchors passed");
+        }
+
+        [System.Runtime.InteropServices.ComImport,System.Runtime.InteropServices.Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),
+            System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDragItem
+        {
+            void BindToHandler(IntPtr context,ref Guid handler,ref Guid iid,out System.Runtime.InteropServices.ComTypes.IDataObject data);
+        }
+        [System.Runtime.InteropServices.DllImport("shell32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+        static extern int SHCreateItemFromParsingName(string text,IntPtr ctx,ref Guid iid,out IDragItem item);
+        static void TestStartItems(Host app)
+        {
+            var calculator=@"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+            var id=typeof(IDragItem).GUID;
+            IDragItem item;
+            if(SHCreateItemFromParsingName(calculator,IntPtr.Zero,ref id,out item)==0)
+            {
+                var handler=new Guid("B8C0BD9F-ED24-455C-83E6-D5390C4FE8C4");
+                var iid=typeof(System.Runtime.InteropServices.ComTypes.IDataObject).GUID;
+                System.Runtime.InteropServices.ComTypes.IDataObject raw;
+                item.BindToHandler(IntPtr.Zero,ref handler,ref iid,out raw);
+                var data=new DataObject(raw);
+                var entries=StartItems.Read(data,app.Files);
+                Console.WriteLine("Shell drag: "+String.Join(", ",data.GetFormats(false))+"; entries: "+
+                    String.Join(", ",entries.Select(e=>e.Target)));
+                Check(entries.Count==1 && entries[0].Same(calculator) && entries[0].IsSystem &&
+                    ShellIcons.Read(entries[0].Target,true)!=null,"real Windows packaged app drag and icon");
+                var target=app.Bottom;
+                Check(target.DropEffect(Board.Center(target.LayoutMap.Field),data,DragDropEffects.Link)==DragDropEffects.Link,
+                    "link-only Start menu drag");
+                var saved=app.Prefs;
+                app.Prefs=new Preferences(); app.Layout();
+                app.AddEntries(entries,target,0);
+                Check(app.Files.Read().Bottom.Single().Same(calculator),"Start menu pin persistence");
+                app.Prefs=saved; app.Layout();
+            }
+            var lnk=Catalog.Defaults().Side.First(e=>e.Target.EndsWith(".lnk"));
+            var link=new DataObject(DataFormats.FileDrop,new[]{lnk.Target});
+            Check(app.Side.DropEffect(Board.Center(app.Side.LayoutMap.Field),link,DragDropEffects.Link)==DragDropEffects.Link &&
+                app.Side.DropEffect(Board.Center(app.Side.LayoutMap.RecycleTarget),link,DragDropEffects.Link)==DragDropEffects.None,
+                "link-only desktop shortcut drop does not recycle");
+        }
+
         static bool Above(IntPtr higher,IntPtr lower)
         {
             var current=higher;
@@ -737,6 +964,9 @@ namespace Qibian
                 TestSwap(app);
                 TestBarStyle(app);
                 TestRecycleBin(app);
+                TestLayoutTools(app);
+                TestGridMoves(app);
+                TestStartItems(app);
                 DesktopLayer(app);
                 Check(app.Files.Root==dir,"isolated files");
                 var pin=p.Side[1];

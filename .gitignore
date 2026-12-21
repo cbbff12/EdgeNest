@@ -1,0 +1,13 @@
+# Local build output, test fixtures, and backup executables
+/源码/obj/
+/源码/bin/
+*.bak
+
+# Local settings and editor files
+settings.xml
+settings.xml.tmp
+/.vs/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini

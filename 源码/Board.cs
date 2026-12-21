@@ -18,6 +18,8 @@ namespace Qibian
         public readonly HashSet<Entry> Captions = new HashSet<Entry>();
         public readonly List<Entry> Items;
         public readonly bool Side;
+        public readonly int GridRows,GridColumns;
+        readonly Dictionary<long,Entry> occupants=new Dictionary<long,Entry>();
         readonly Preferences prefs;
         readonly Rect work;
         readonly BarFrame frame;
@@ -39,22 +41,26 @@ namespace Qibian
         public Board(Preferences p,bool vertical,Rect area,double occupied,ExtraBar extra=null)
         {
             prefs=p; work=area; Side=vertical;
+            if(!Side && extra==null && p.SideFrame.BottomClearance>0)
+                occupied=Math.Max(occupied,Math.Min(p.SideFrame.BottomClearance,work.Width*.4));
             frame=extra==null ? p.Frame(vertical) : extra.Frame;
             Items=extra==null ? p.Bar(vertical) : extra.Items;
             bool tiny=work.Height<340 || work.Width<540;
-            Header=tiny ? 36 : 56; Tail=tiny ? 42 : 80;
+            Header=tiny ? 36 : 56; Tail=tiny ? 38 : 56;
+            bool grid=extra!=null && extra.IsGrid;
+            if (grid) { GridColumns=extra.Columns; GridRows=extra.RowCount(); }
             double desired=(Side?52:68)+p.Size*10;
             double depth=(Side?42:54)+p.Size*10;
             defaultIcon=27+p.Size*6;
             double min=tiny?25:Side?31:39;
             double binHeight=Side && extra==null ? (tiny ? 26 : 48) : 0;
-            double controls=Side ? Header*2+2+binHeight : Tail;
+            double controls=Side ? Header+binHeight+(extra==null ? Header+2 : 6) : Tail;
             double available=Side ? work.Height-16 : work.Width-occupied-24;
             double limit=(Side?work.Width:work.Height)*(tiny?.5:.4);
             var fit=Fit.Calculate(Math.Max(controls+min,available),limit,controls,Items.Count,desired,min,depth);
             double requested=Items.Count==0 ? 0 : Items.Max(e=>Clamp(e.IconSize,0,160));
             double autoDepth=Math.Max(fit.Thickness+10,Clamp(frame.MinThickness,0,limit));
-            autoCross=Side ? frame.Width<=0 : frame.Height<=0;
+            autoCross=!grid && (Side ? frame.Width<=0 : frame.Height<=0);
             autoThickness=autoDepth; depthLimit=limit;
             if (requested>0)
                 autoDepth=Math.Max(autoDepth,Math.Min(limit,requested+(Side?20:36)));
@@ -64,25 +70,37 @@ namespace Qibian
             // Reserve the full default icon and caption height in every slot.
             if (binHeight>0 && frame.Height<=0 && Items.Count>0)
                 height-=Math.Min(binHeight,fit.Capacity*Math.Max(0,fit.Step-defaultIcon-CaptionSpace));
-            if (extra!=null && Items.Count==0)
+            if (grid)
+            {
+                if (frame.Width<=0) width=Tail+GridColumns*desired;
+                if (frame.Height<=0) height=10+GridRows*depth;
+            }
+            else if (extra!=null && Items.Count==0)
             {
                 if (!Side && frame.Width<=0) width=180;
                 if (Side && frame.Height<=0) height=190;
             }
-            width=Clamp(width,Side?39:Tail+Math.Min(90,Items.Count*25),work.Width-16);
+            width=Clamp(width,Side?39:Tail+Math.Min(90,(grid ? Math.Min(4,GridColumns) : Items.Count)*25),work.Width-16);
             height=Clamp(height,Math.Min(work.Height-16,Side?controls+Math.Min(75,Items.Count*25):36),work.Height-16);
             double margin=Side ? 0 : occupied+8;
             double left=frame.X>=0 ? frame.X*(work.Width-width-16) : p.Right ? work.Width-width-16-margin : margin;
             double top=frame.Y>=0 ? frame.Y*(work.Height-height-16) : (work.Height-height-16)*(Side?.5:1);
             Body=new Rect(work.Left+8+Clamp(Math.Round(left,4),0,work.Width-width-16),
                 work.Top+8+Clamp(Math.Round(top,4),0,work.Height-height-16), width,height);
+            if(frame.Corner>=1 && frame.Corner<=4)
+            {
+                double dx=Clamp(frame.OffsetX,0,work.Width-width),dy=Clamp(frame.OffsetY,0,work.Height-height);
+                Body.X=frame.Corner%2==0 ? work.Right-width-dx : work.Left+dx;
+                Body.Y=frame.Corner>=3 ? work.Bottom-height-dy : work.Top+dy;
+            }
             Field=Side ? new Rect(4,Header+binHeight,width-10,height-controls) :
                 new Rect(5,4,width-Tail,height-10);
             RecycleTarget=binHeight>0 ? new Rect(Field.X,Header-4,Field.Width,binHeight-1) : Rect.Empty;
             double length=Side ? Field.Height : Field.Width;
             double cross=Side ? Field.Width : Field.Height;
             int lanes=fit.Lanes,capacity=fit.Capacity;
-            if (frame.Width>0 || frame.Height>0 || available < fit.Length)
+            if (grid) { lanes=GridRows; capacity=GridColumns; }
+            else if (frame.Width>0 || frame.Height>0 || available < fit.Length)
             {
                 int across=Math.Max(1,(int)(length/min));
                 lanes=Math.Max(1,(int)Math.Ceiling((double)Items.Count/across));
@@ -99,8 +117,16 @@ namespace Qibian
                 capacity=Math.Max(1,(int)Math.Ceiling((double)Items.Count/lanes));
             }
             double step=length/capacity, lane=cross/lanes;
+            var cells=grid ? extra.CellMap() : null;
             for(int i=0;i<Items.Count;i++)
             {
+                if (grid)
+                {
+                    long cell=cells[Items[i]];
+                    occupants[cell]=Items[i];
+                    Slots.Add(CellRect(cell));
+                    continue;
+                }
                 int row=i/capacity;
                 if (Side && p.Right) row=lanes-row-1;
                 var r=Side ? new Rect(Field.X+row*lane,Field.Y+i%capacity*step,lane,step)
@@ -110,12 +136,52 @@ namespace Qibian
             for (int i=0;i<Items.Count;i++) Arrange(Items[i],Slots[i]);
         }
 
+        public long CellAt(Point point)
+        {
+            if(GridColumns==0 || !Field.Contains(point)) return -1;
+            long col=(long)Clamp(Math.Floor((point.X-Field.Left)/Field.Width*GridColumns),0,GridColumns-1);
+            long row=(long)Clamp(Math.Floor((point.Y-Field.Top)/Field.Height*GridRows),0,GridRows-1);
+            return row*GridColumns+col;
+        }
+        public Rect CellRect(long cell)
+        {
+            double w=Field.Width/GridColumns,h=Field.Height/GridRows;
+            return new Rect(Field.Left+(cell%GridColumns)*w,Field.Top+(cell/GridColumns)*h,w,h);
+        }
+        public Entry Occupant(long cell)
+        {
+            Entry entry;
+            return occupants.TryGetValue(cell,out entry) ? entry : null;
+        }
+        public bool Centered(Entry item)
+        {
+            return GridColumns>0 && !item.Precise && item.X<0 && item.Y<0;
+        }
+
         void Arrange(Entry item,Rect slot)
         {
             bool custom=item.IconSize>0;
             double w=slot.Width, h=slot.Height;
             bool label=w>=42 && h>=45;
             double size=Math.Max(4,Math.Min(Math.Min(w-10,h-(label ? CaptionSpace : 10)),defaultIcon));
+            if(Centered(item))
+            {
+                // The image, rather than the combined image and caption, sits
+                // on the cell centre. Leave room for individually enlarged icons.
+                var middle=Center(slot);
+                if(custom)
+                {
+                    double maxW=2*Math.Min(middle.X-Field.Left,Field.Right-middle.X);
+                    double maxH=2*Math.Min(middle.Y-Field.Top,Field.Bottom-middle.Y);
+                    size=Clamp(item.IconSize,4,Math.Min(maxW,maxH)-5);
+                    w=Math.Min(maxW,Math.Max(w,size+6));
+                    h=Math.Min(maxH,Math.Max(h,size+6));
+                }
+                if(ShowName(item) && w>=38 && h>=size+26) Captions.Add(item);
+                Icons[item]=size;
+                Tiles[item]=At(middle,w,h);
+                return;
+            }
             if (custom)
             {
                 size=Clamp(item.IconSize,4,Math.Min(Field.Width,Field.Height)-6);
@@ -167,7 +233,7 @@ namespace Qibian
 
         public bool ShowName(Entry item) { return !frame.HideNames && !item.HideName; }
 
-        public void AutoArrange()
+        public void AutoArrange(bool resetSizes=true)
         {
             if (Items.Count==0) return;
             // A large icon can widen an automatic side bar. Retain that space
@@ -185,7 +251,7 @@ namespace Qibian
                 .Select(x=>x.Item).ToList();
             foreach (var item in ordered)
             {
-                item.IconSize=0;
+                if(resetSizes) item.IconSize=0;
                 item.Unplace();
             }
             Items.Clear();
@@ -194,7 +260,7 @@ namespace Qibian
 
         public void Nudge(Entry item,Vector movement)
         {
-            if(item.Precise)
+            if(item.Precise || Centered(item))
             {
                 var current=ImageCenter(item)+movement;
                 var range=CenterRange(Field,Icons[item]);
@@ -210,6 +276,12 @@ namespace Qibian
             SaveTile(item,center);
         }
 
+        public void RefreshTile(Entry item)
+        {
+            Captions.Remove(item);
+            Arrange(item,Slots[Items.IndexOf(item)]);
+        }
+
         public Rect Inside(Rect r)
         {
             r.X=Clamp(r.X,Field.Left,Field.Right-r.Width);
@@ -220,7 +292,7 @@ namespace Qibian
         public Point ImageCenter(Entry item)
         {
             var center=Center(Tiles[item]);
-            return new Point(center.X+1,center.Y+1-(Captions.Contains(item)?9:0));
+            return new Point(center.X+1,center.Y+1-(Captions.Contains(item) && !Centered(item)?9:0));
         }
 
         static Rect CenterRange(Rect field,double size)
@@ -272,18 +344,30 @@ namespace Qibian
             item.Layer=Items.Max(e=>e.Layer)+1;
         }
 
+        public static Point Offsets(Rect work,Rect rect,int corner)
+        {
+            return new Point(corner%2==0 ? work.Right-rect.Right : rect.Left-work.Left,
+                corner>=3 ? work.Bottom-rect.Bottom : rect.Top-work.Top);
+        }
+
         public void SaveFrame(Rect rect,bool resize)
         {
-            if (resize) { frame.Width=rect.Width; frame.Height=rect.Height; frame.MinThickness=0; }
+            if (resize) { frame.Width=rect.Width; frame.Height=rect.Height; frame.MinThickness=frame.BottomClearance=0; }
+            if (frame.Corner!=0)
+            {
+                var offset=Offsets(work,rect,frame.Corner);
+                frame.OffsetX=Math.Max(0,offset.X); frame.OffsetY=Math.Max(0,offset.Y);
+                return;
+            }
             frame.X=Ratio(rect.X-work.X-8,work.Width-rect.Width-16);
             frame.Y=Ratio(rect.Y-work.Y-8,work.Height-rect.Height-16);
         }
 
         public Rect Transform(Rect start,Vector delta,int edges)
         {
-            var a=work; a.Inflate(-8,-8);
-            double minW=Math.Min(a.Width,Side?39:Tail+Math.Min(90,Items.Count*25));
-            double minH=Math.Min(a.Height,Side?Field.Top+Header+2+Math.Min(75,Items.Count*25):36);
+            var a=work; if(frame.Corner==0) a.Inflate(-8,-8);
+            double minW=Math.Min(a.Width,Side?39:Tail+Math.Min(90,(GridColumns>0 ? Math.Min(4,GridColumns) : Items.Count)*25));
+            double minH=Math.Min(a.Height,Side?Body.Height-Field.Height+Math.Min(75,Items.Count*25):36);
             if (edges==0) return new Rect(Clamp(start.X+delta.X,a.Left,a.Right-start.Width),
                 Clamp(start.Y+delta.Y,a.Top,a.Bottom-start.Height),start.Width,start.Height);
             double l=start.Left,r=start.Right,t=start.Top,b=start.Bottom;

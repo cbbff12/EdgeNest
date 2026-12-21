@@ -19,10 +19,12 @@ namespace Qibian
         public double ExactX = -1, ExactY = -1;
         [XmlIgnore] public bool Precise { get { return ExactX>=0 && ExactY>=0; } }
         public double IconSize;
+        [System.ComponentModel.DefaultValue(-1L)] public long GridCell=-1;
         public long Layer;
         public bool HideName;
         public Entry Shortcut() { return new Entry(Name,Target,Folder) { Copy=Copy }; }
-        public void Unplace() { X=Y=ExactX=ExactY=-1; Layer=0; }
+        public void Unplace() { X=Y=ExactX=ExactY=-1; GridCell=-1; Layer=0; }
+        public void SnapTo(long cell) { Unplace(); GridCell=cell; }
         internal void SwapPlacement(Entry other)
         {
             Exchange(ref X,ref other.X);
@@ -30,6 +32,7 @@ namespace Qibian
             Exchange(ref ExactX,ref other.ExactX);
             Exchange(ref ExactY,ref other.ExactY);
             Exchange(ref IconSize,ref other.IconSize);
+            Exchange(ref GridCell,ref other.GridCell);
             Exchange(ref Layer,ref other.Layer);
         }
         static void Exchange<T>(ref T a,ref T b) { T tmp=a; a=b; b=tmp; }
@@ -42,7 +45,18 @@ namespace Qibian
         public bool Same(string path)
         { return String.Equals(Target, path, StringComparison.OrdinalIgnoreCase); }
 
-        [XmlIgnore] public bool IsSystem { get { return Target.StartsWith("::{", StringComparison.Ordinal); } }
+        [XmlIgnore] public bool IsSystem { get { return Target.StartsWith("::{", StringComparison.Ordinal) || StartItems.IsApp(Target); } }
+        [XmlIgnore] public string HoverName
+        {
+            get
+            {
+                if(IsSystem || Folder) return Name;
+                string ext=Path.GetExtension(Target);
+                if (ext.Equals(".lnk",StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".url",StringComparison.OrdinalIgnoreCase)) return Name;
+                return Path.GetFileName(Target);
+            }
+        }
 
         public static Entry FromFile(string path, string source = null)
         {
@@ -64,14 +78,98 @@ namespace Qibian
         public const int DefaultTransparency=3;
         [System.ComponentModel.DefaultValue(DefaultTransparency)]
         public int Transparency=DefaultTransparency;
+        // Zero keeps the original proportional placement. 1..4 are TL, TR, BL, BR.
+        [System.ComponentModel.DefaultValue(0)] public int Corner;
+        [System.ComponentModel.DefaultValue(0d)] public double OffsetX;
+        [System.ComponentModel.DefaultValue(0d)] public double OffsetY;
+        [System.ComponentModel.DefaultValue(0d)] public double BottomClearance;
+        public void ResetPosition() { X=Y=-1; Corner=0; OffsetX=OffsetY=0; }
 
-        public void ResetSize() { Width=Height=MinThickness=0; }
+        public void ResetSize() { Width=Height=MinThickness=BottomClearance=0; }
     }
 
     public class ExtraBar
     {
         public string Name;
         public bool Vertical;
+        [System.ComponentModel.DefaultValue(0)] public int Rows;
+        [System.ComponentModel.DefaultValue(0)] public int Columns;
+        [System.ComponentModel.DefaultValue(0)] public int ExpandedRows;
+        [XmlIgnore] public bool IsGrid { get { return !Vertical && Rows>0 && Columns>0; } }
+        public int RowCount()
+        {
+            int rows=Math.Max(Math.Max(Rows,ExpandedRows),(int)Math.Ceiling(Items.Count/(double)Columns));
+            foreach (var item in Items)
+                if(item.GridCell>=0 && item.GridCell/Columns<int.MaxValue)
+                    rows=Math.Max(rows,(int)(item.GridCell/Columns)+1);
+            return rows;
+        }
+
+        // A legacy grid has no cell numbers. Read it without altering the
+        // profile, then record the occupied cells before the first list edit.
+        internal Dictionary<Entry,long> CellMap()
+        {
+            var cells=new Dictionary<Entry,long>();
+            var used=new HashSet<long>();
+            foreach(var item in Items)
+                if(item.GridCell>=0 && item.GridCell/Columns<int.MaxValue && used.Add(item.GridCell))
+                    cells.Add(item,item.GridCell);
+            int rows=RowCount();
+            foreach(var item in Items)
+            {
+                if(cells.ContainsKey(item) || item.X<0 || item.Y<0 || item.Precise) continue;
+                long col=(long)Board.Clamp(Math.Floor(item.X*Columns),0,Columns-1);
+                long row=(long)Board.Clamp(Math.Floor(item.Y*rows),0,rows-1);
+                long cell=row*Columns+col;
+                if(used.Add(cell)) cells.Add(item,cell);
+            }
+            for(int i=0;i<Items.Count;i++)
+                if(!cells.ContainsKey(Items[i]) && used.Add(i)) cells.Add(Items[i],i);
+            long next=0;
+            foreach(var item in Items)
+            {
+                if(cells.ContainsKey(item)) continue;
+                while(!used.Add(next)) next++;
+                cells.Add(item,next++);
+            }
+            return cells;
+        }
+        internal void RememberCells(bool keepHeight=false)
+        {
+            if(!IsGrid) return;
+            // Vacating an overflow row must not resize the other cells.
+            if(keepHeight && RowCount()>Rows) ExpandedRows=RowCount();
+            foreach(var pair in CellMap()) pair.Key.GridCell=pair.Value;
+        }
+        internal void ResizeGrid(int rows,int columns)
+        {
+            var old=CellMap();
+            var used=new HashSet<long>();
+            int height=Math.Max(rows,(int)Math.Ceiling(Items.Count/(double)columns));
+            foreach(var pair in old)
+            {
+                long row=pair.Value/Columns,col=pair.Value%Columns;
+                long next=row<height && col<columns ? row*columns+col : -1;
+                pair.Key.SnapTo(next);
+                if(next>=0) used.Add(next);
+            }
+            long free=0;
+            foreach(var pair in old.Where(p=>p.Key.GridCell<0).OrderBy(p=>p.Value))
+            {
+                while(used.Contains(free)) free++;
+                pair.Key.GridCell=free++;
+            }
+            Rows=rows; Columns=columns; ExpandedRows=0;
+        }
+        internal long AvailableCell(long preferred)
+        {
+            var used=new HashSet<long>(Items.Select(i=>i.GridCell));
+            if(preferred>=0 && preferred<(long)RowCount()*Columns && !used.Contains(preferred))
+                return preferred;
+            long free=0;
+            while(used.Contains(free)) free++;
+            return free;
+        }
         public BarFrame Frame = new BarFrame();
         public List<Entry> Items = new List<Entry>();
     }
@@ -109,12 +207,12 @@ namespace Qibian
             yield return Side; yield return Bottom;
             foreach (var extra in Extras) yield return extra.Items;
         }
-        public ExtraBar NewBar(bool vertical)
+        public ExtraBar NewBar(bool vertical,int rows=0,int columns=0)
         {
             int index=1;
-            string prefix=vertical ? "竖栏 " : "横栏 ";
+            string prefix=vertical ? "竖栏 " : rows>0 ? "网格栏 " : "横栏 ";
             while (Extras.Any(x=>x.Name==prefix+index)) index++;
-            var bar=new ExtraBar {Name=prefix+index, Vertical=vertical};
+            var bar=new ExtraBar {Name=prefix+index,Vertical=vertical,Rows=rows,Columns=columns};
             Extras.Add(bar);
             return bar;
         }
@@ -139,26 +237,55 @@ namespace Qibian
         public void ResetPositions()
         {
             foreach (var e in Pins()) e.Unplace();
-            SideFrame.X=SideFrame.Y=BottomFrame.X=BottomFrame.Y=-1;
-            foreach(var bar in Extras) bar.Frame.X=bar.Frame.Y=-1;
+            SideFrame.ResetPosition(); BottomFrame.ResetPosition();
+            foreach(var bar in Extras) { bar.Frame.ResetPosition(); bar.ExpandedRows=0; }
         }
         public List<Entry> Side = new List<Entry>();
         public List<Entry> Bottom = new List<Entry>();
         public List<Entry> Bar(bool vertical) { return vertical ? Side : Bottom; }
         public IEnumerable<Entry> Pins() { return Bars().SelectMany(b=>b); }
         public Entry Find(string path) { return Pins().FirstOrDefault(x => x.Same(path)); }
+        ExtraBar GridOf(List<Entry> items) { return Extras.FirstOrDefault(b=>b.IsGrid && b.Items==items); }
+        public bool RemovePin(Entry item)
+        {
+            var list=Bars().FirstOrDefault(b=>b.Contains(item));
+            if(list==null) return false;
+            var grid=GridOf(list);
+            if(grid!=null) grid.RememberCells(true);
+            list.Remove(item);
+            return true;
+        }
         public bool Swap(Entry first,Entry second)
         {
             if (first==null || second==null || first==second) return false;
             var a=Bars().FirstOrDefault(bar=>bar.Contains(first));
             var b=Bars().FirstOrDefault(bar=>bar.Contains(second));
             if (a==null || b==null) return false;
+            var ga=GridOf(a); var gb=GridOf(b);
+            if(ga!=null) ga.RememberCells();
+            if(gb!=null && gb!=ga) gb.RememberCells();
             // Capture both slots before writing, including when a and b are the same list.
             int i=a.IndexOf(first), j=b.IndexOf(second);
             first.SwapPlacement(second);
             a[i]=second;
             b[j]=first;
             return true;
+        }
+        public void DropOnGrid(Entry item,ExtraBar grid,long cell)
+        {
+            if(!grid.IsGrid || cell<0 || cell>=(long)grid.Columns*grid.RowCount()) return;
+            var source=Bars().FirstOrDefault(b=>b.Contains(item));
+            if(source==null) return;
+            grid.RememberCells(source==grid.Items);
+            var other=grid.Items.FirstOrDefault(e=>e.GridCell==cell);
+            if(other!=null && other!=item)
+            {
+                // The existing swap operation also keeps the size with the cell.
+                if(!Swap(item,other)) return;
+                if(GridOf(source)!=null) other.SnapTo(other.GridCell);
+            }
+            else if(source!=grid.Items) Move(item,grid.Items,Int32.MaxValue);
+            item.SnapTo(cell);
         }
         public void Move(Entry item, bool vertical, int before)
         {
@@ -167,15 +294,23 @@ namespace Qibian
         public void Move(Entry item,List<Entry> dest,int before)
         {
             Entry pin = Find(item.Target);
+            var grid=GridOf(dest);
+            if(grid!=null) grid.RememberCells();
             if (pin != null)
             {
                 int old = dest.IndexOf(pin);
-                if (old<0) pin.Unplace();
                 if (old >= 0 && old < before) before--;
-                foreach(var bar in Bars()) bar.Remove(pin);
+                RemovePin(pin);
+                if (old<0) pin.Unplace();
             }
             if (pin==null && Library.Contains(item)) item=item.Shortcut();
-            dest.Insert(Math.Max(0, Math.Min(dest.Count, before)), pin ?? item);
+            var placed=pin ?? item;
+            if(grid!=null)
+            {
+                placed.SnapTo(grid.AvailableCell(before==Int32.MaxValue ? -1 : before));
+                dest.Add(placed);
+            }
+            else dest.Insert(Math.Max(0, Math.Min(dest.Count, before)), placed);
         }
     }
 
