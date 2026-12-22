@@ -5,6 +5,32 @@ using System.Windows;
 
 namespace Qibian
 {
+    // All boards share one coordinate system, including free positions, gaps
+    // and corner offsets. Only their windows are fitted to the current desktop.
+    internal struct DesktopView
+    {
+        public readonly Rect Layout;
+        public readonly double Scale;
+        readonly Point origin;
+
+        public DesktopView(Preferences prefs,Rect screen)
+        {
+            Layout=prefs.HasLayoutSize ? new Rect(0,0,prefs.LayoutWidth,prefs.LayoutHeight) : screen;
+            Scale=Math.Min(1,Math.Min(screen.Width/Layout.Width,screen.Height/Layout.Height));
+            origin=new Point(prefs.Right ? screen.Right-Layout.Width*Scale : screen.Left,
+                screen.Bottom-Layout.Height*Scale);
+        }
+        public Point ToLayout(Point p)
+        {
+            return Layout.TopLeft+(p-origin)/Scale;
+        }
+        public Rect ToScreen(Rect rect)
+        {
+            return new Rect(origin+(rect.TopLeft-Layout.TopLeft)*Scale,
+                new Size(rect.Width*Scale,rect.Height*Scale));
+        }
+    }
+
     // Positions are fractions of the available space. Fitting to a smaller
     // remote desktop never writes the temporary bounds back to the profile.
     internal sealed class Board

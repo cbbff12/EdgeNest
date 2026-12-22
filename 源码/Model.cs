@@ -176,6 +176,19 @@ namespace Qibian
 
     public class Preferences
     {
+        // The work area in which the layout was arranged, in logical pixels.
+        // Never replace it with the dimensions of a subsequent RDP session.
+        [System.ComponentModel.DefaultValue(0d)] public double LayoutWidth,LayoutHeight;
+        [XmlIgnore] public bool HasLayoutSize
+        {
+            get { return LayoutWidth>=240 && LayoutHeight>=180 &&
+                !Double.IsInfinity(LayoutWidth) && !Double.IsInfinity(LayoutHeight); }
+        }
+        public void RememberLayoutSize(double width,double height)
+        {
+            if (HasLayoutSize || width<240 || height<180) return;
+            LayoutWidth=width; LayoutHeight=height;
+        }
         public bool Right;
         public int Size = 1;
         public int AutoHide;

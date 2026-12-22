@@ -29,6 +29,7 @@ namespace Qibian
         readonly Border card, grip;
         public IntPtr Handle;
         public Rect Body;
+        public Rect ScreenBody { get { return app.View.ToScreen(Body); } }
         const int Rim = 6;
         bool collapsed;
         DateTime leave = DateTime.UtcNow, hover = DateTime.MinValue;
@@ -121,7 +122,7 @@ namespace Qibian
         const int HandleSize=13;
         public void Build(double occupied)
         {
-            LayoutMap=new Board(app.Prefs,vertical,app.Work,occupied,Extra);
+            LayoutMap=new Board(app.Prefs,vertical,app.View.Layout,occupied,Extra);
             if (!Items.Contains(selected)) selected=null;
             var map=LayoutMap;
             Body=map.Body;
@@ -416,7 +417,7 @@ namespace Qibian
             if (Keyboard.Modifiers==ModifierKeys.Alt) btn=null;
             if (edges==0 && active==null && btn!=null) return;
             e.Handled=true;
-            moving=false; startMouse=Native.Mouse(app.Dpi);
+            moving=false; startMouse=app.LayoutMouse();
             launchAfterUp=false;
             if (edges!=0 || active==null)
             {
@@ -452,9 +453,9 @@ namespace Qibian
                 return;
             }
             if(e.LeftButton!=MouseButtonState.Pressed) { EndGesture(false); return; }
-            Point mouse=Native.Mouse(app.Dpi);
+            Point mouse=app.LayoutMouse();
             Vector delta=mouse-startMouse;
-            if(!moving && delta.Length<4) return;
+            if(!moving && delta.Length*app.View.Scale<4) return;
             if(!moving && gesture==Gesture.Icon && selected!=active) SelectItem(null);
             moving=true; ForceCursor=true;
             Cursor=gesture==Gesture.Frame ? EdgeCursor(edges) : gesture==Gesture.IconSize ? Cursors.SizeNWSE : Cursors.SizeAll;
@@ -464,7 +465,9 @@ namespace Qibian
                 LayoutMap.SaveFrame(r,edges!=0);
                 if(edges==0)
                 {
-                    Body=r; Left=Body.Left-Rim; Top=Body.Top-Rim;
+                    Body=r;
+                    var visible=ScreenBody;
+                    Left=visible.Left-Rim; Top=visible.Top-Rim;
                 }
                 else app.RenderBars();
             }
@@ -535,7 +538,7 @@ namespace Qibian
             {
                 if(action==Gesture.Icon && released)
                 {
-                    Point mouse=Native.Mouse(app.Dpi);
+                    Point mouse=app.LayoutMouse();
                     var dest=Destination(mouse);
                     if(app.Side.OverRecycleButton(mouse))
                     {
@@ -804,17 +807,22 @@ namespace Qibian
             collapsed=hide;
             hover=DateTime.MinValue;
             leave=DateTime.UtcNow;
+            var visible=ScreenBody;
             if (hide)
             {
                 Width=vertical ? 12 : 92; Height=vertical ? 92 : 12;
-                Left=vertical ? (app.Prefs.Right ? app.Work.Right-Width : app.Work.Left) : Body.X + (Body.Width-Width)/2;
-                Top=vertical ? Body.Top+(Body.Height-Height)/2 : app.Work.Bottom-Height;
+                Left=vertical ? (app.Prefs.Right ? app.Work.Right-Width : app.Work.Left) :
+                    Board.Clamp(visible.X+(visible.Width-Width)/2,app.Work.Left,app.Work.Right-Width);
+                Top=vertical ? Board.Clamp(visible.Top+(visible.Height-Height)/2,app.Work.Top,app.Work.Bottom-Height) :
+                    app.Work.Bottom-Height;
                 Content=grip;
             }
             else
             {
-                Width=Body.Width+Rim*2; Height=Body.Height+Rim*2;
-                Left=Body.X-Rim; Top=Body.Y-Rim;
+                double scale=app.View.Scale;
+                card.LayoutTransform=scale==1 ? Transform.Identity : new ScaleTransform(scale,scale);
+                Width=visible.Width+Rim*2; Height=visible.Height+Rim*2;
+                Left=visible.X-Rim; Top=visible.Y-Rim;
                 Content=card;
             }
         }
@@ -833,11 +841,11 @@ namespace Qibian
                 else hover=DateTime.MinValue;
                 return;
             }
-            Rect near=Body;
+            Rect near=ScreenBody;
             near.Inflate(12,12);
             if (hold || near.Contains(mouse) || Busy) { leave=now; return; }
             if ((now-leave).TotalMilliseconds < 770) return;
-            bool covered = foreground.IntersectsWith(Body);
+            bool covered = foreground.IntersectsWith(ScreenBody);
             if (app.Prefs.AutoHide==2 || (app.Prefs.AutoHide==1 && covered)) Collapse(true);
         }
     }

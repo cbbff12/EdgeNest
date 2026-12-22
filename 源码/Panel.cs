@@ -65,7 +65,7 @@ namespace Qibian
                 Page==6 ? 358 : Page==7 ? (creatingGrid?323:372) : 228;
             Width=Math.Min(Page==0 ? 465 : Page==4 ? 422 : 408,work.Width-4);
             Height=Math.Min(want,work.Height-8);
-            Rect anchor=anchorDock.Body;
+            Rect anchor=anchorDock.ScreenBody;
             double x=toSide ? anchor.Right+2 : Board.Center(anchor).X-Width/2;
             if(toSide && x+Width>work.Right) x=anchor.Left-Width-2;
             Left=Board.Clamp(x,work.Left+2,work.Right-Width-2);
@@ -428,7 +428,7 @@ namespace Qibian
             var modeLabel=UI.Text("显示方式",13.5,UI.Ink,true);
             modeLabel.Margin=new Thickness(2,10,0,9);
             items.Children.Add(modeLabel); items.Children.Add(modes);
-            string[] tips={"屏幕变小时先缩小图标，再换行或换列。","前台窗口压到栏时收起，移到边缘展开。","鼠标离开后收起，移到边缘展开。"};
+            string[] tips={"屏幕变小时，所有栏目按同一比例缩小，保持原布局。","前台窗口压到栏时收起，移到边缘展开。","鼠标离开后收起，移到边缘展开。"};
             var tip=UI.Text(tips[p.AutoHide],12,UI.Soft);
             tip.Margin=new Thickness(3,8,0,4);
             items.Children.Add(tip); items.Children.Add(UI.Rule(7));

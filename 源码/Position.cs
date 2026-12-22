@@ -96,7 +96,7 @@ namespace Qibian
             var body=new StackPanel();
             var frame=anchorDock.Frame;
             var rect=anchorDock.Body;
-            var work=app.Work;
+            var work=app.View.Layout;
             var mid=Board.Center(rect); var screen=Board.Center(work);
             int corner=frame.Corner>=1 && frame.Corner<=4 ? frame.Corner :
                 1+(mid.X>screen.X ? 1 : 0)+(mid.Y>screen.Y ? 2 : 0);
@@ -106,7 +106,7 @@ namespace Qibian
             fields.Children.Add(NumberField("水平距离 X",offsets.X,out x));
             fields.Children.Add(NumberField("垂直距离 Y",offsets.Y,out y));
             field=x;
-            var title=UI.Text("桌面工作区参考角",13,UI.Ink,true);
+            var title=UI.Text("基准工作区参考角   "+Number(work.Width)+" × "+Number(work.Height),13,UI.Ink,true);
             title.Margin=new Thickness(0,0,0,7); body.Children.Add(title);
             body.Children.Add(Segments(new[]{"左上角","右上角","左下角","右下角"},corner-1,delegate(int i) {
                 int next=i+1;
@@ -118,7 +118,7 @@ namespace Qibian
             body.Children.Add(fields);
             var note=UI.Text("",12,UI.Soft); note.Margin=new Thickness(0,8,0,6);
             body.Children.Add(note);
-            var hint=UI.Text("从所选角向内计算，单位为逻辑像素。切换分辨率后保留边距。",12,UI.Soft);
+            var hint=UI.Text("从所选角向内计算，单位为逻辑像素。小屏幕上边距随整个布局等比缩小。",12,UI.Soft);
             hint.TextWrapping=TextWrapping.Wrap; body.Children.Add(hint);
             var save=LayoutActions(body,"保存位置");
             Action check=delegate {

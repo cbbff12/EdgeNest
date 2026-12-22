@@ -15,7 +15,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("栖边")]
 [assembly: AssemblyDescription("支持自定义栏目的桌面启动器")]
-[assembly: AssemblyVersion("1.12.0.0")]
+[assembly: AssemblyVersion("1.13.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Qibian
@@ -28,6 +28,8 @@ namespace Qibian
         public ImageSource Mark;
         public Rect Work;
         public double Dpi;
+        public DesktopView View { get { return new DesktopView(Prefs,Work); } }
+        public Point LayoutMouse() { return View.ToLayout(Native.Mouse(Dpi)); }
         public bool DragActive, RefreshSoon, HotkeyActive;
         public Dock Side, Bottom;
         public readonly List<Dock> ExtraDocks=new List<Dock>();
@@ -177,6 +179,7 @@ namespace Qibian
             RefreshSoon=false;
             Work=Native.Work(Side.Handle,out Dpi);
             if (Work.Width<240 || Work.Height<180) { RefreshSoon=true; return; }
+            Prefs.RememberLayoutSize(Work.Width,Work.Height);
             RenderBars();
         }
         public void RenderBars()
@@ -197,16 +200,17 @@ namespace Qibian
 
         void PlaceNew(Dock dock)
         {
+            var area=View.Layout;
             var previous=Docks.TakeWhile(d=>d!=dock).Select(d=>d.Body).ToArray();
             Rect best=dock.Body;
             double score=Double.MaxValue;
             double w=best.Width,h=best.Height;
-            for(double offset=0;offset<=(dock.Vertical?Work.Width-w:Work.Height-h);offset+=dock.Vertical?w+10:h+10)
+            for(double offset=0;offset<=(dock.Vertical?area.Width-w:area.Height-h);offset+=dock.Vertical?w+10:h+10)
             {
-                for(double along=0;along<=(dock.Vertical?Work.Height-h:Work.Width-w);along+=dock.Vertical?h+12:w+12)
+                for(double along=0;along<=(dock.Vertical?area.Height-h:area.Width-w);along+=dock.Vertical?h+12:w+12)
                 {
-                    Rect test=new Rect(Work.Right-w-8-(dock.Vertical?offset:along),Work.Top+8+(dock.Vertical?along:offset),w,h);
-                    if(!Work.Contains(test)) continue;
+                    Rect test=new Rect(area.Right-w-8-(dock.Vertical?offset:along),area.Top+8+(dock.Vertical?along:offset),w,h);
+                    if(!area.Contains(test)) continue;
                     double overlap=0;
                     foreach(var old in previous)
                     {

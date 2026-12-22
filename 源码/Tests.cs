@@ -78,8 +78,8 @@ namespace Qibian
             app.Prefs.Size=size;
             app.Side.Build(0);
             app.Bottom.Build(app.Side.Body.Width);
-            Check(app.Work.Contains(app.Side.Body) && app.Work.Contains(app.Bottom.Body),"off-screen");
-            Check(!app.Side.Body.IntersectsWith(app.Bottom.Body),"overlap");
+            Check(app.Work.Contains(app.Side.ScreenBody) && app.Work.Contains(app.Bottom.ScreenBody),"off-screen");
+            Check(!app.Side.ScreenBody.IntersectsWith(app.Bottom.ScreenBody),"overlap");
             foreach (var dock in new[] {app.Side,app.Bottom})
             {
                 var c=(Canvas)((Border)dock.Content).Child;
@@ -859,6 +859,119 @@ namespace Qibian
                 "link-only desktop shortcut drop does not recycle");
         }
 
+        static void TestRemoteDesktop(Host app)
+        {
+            var saved=app.Prefs;
+            var p=app.Prefs=new Preferences();
+            var original=app.Work=new Rect(0,0,2048,1104);
+            p.RememberLayoutSize(original.Width,original.Height);
+            p.SideFrame.X=0; p.SideFrame.Y=.67;
+            p.BottomFrame.X=.01; p.BottomFrame.Y=1;
+            for(int i=0;i<10;i++) p.Side.Add(new Entry("Side"+i,"side-"+i,true));
+            for(int i=0;i<16;i++) p.Bottom.Add(new Entry("Bottom"+i,"bottom-"+i,true));
+            for(int n=0;n<10;n++)
+            {
+                bool vertical=n==1 || n==2;
+                var extra=p.NewBar(vertical,n==3?3:0,n==3?3:0);
+                int count=n==0?5:n==3?6:3;
+                for(int i=0;i<count;i++) extra.Items.Add(new Entry("Item"+i,"remote-"+n+"-"+i,true));
+                if(n==0) { extra.Frame.X=.834; extra.Frame.Y=1; }
+                else if(n==1 || n==2) { extra.Frame.X=n==1?.04:.08; extra.Frame.Y=.58; }
+                else if(n==3)
+                {
+                    extra.Frame.Corner=3; extra.Frame.OffsetX=240; extra.Frame.OffsetY=360;
+                    extra.Items[2].SnapTo(8);
+                }
+                else
+                {
+                    extra.Frame.Corner=1;
+                    extra.Frame.OffsetX=85+310*((n-4)%3);
+                    extra.Frame.OffsetY=790+85*((n-4)/3);
+                }
+                app.ExtraDocks.Add(new Dock(app,vertical,extra));
+            }
+            var item=p.Bottom[0];
+            item.ExactX=41.5; item.ExactY=27; item.IconSize=25;
+            app.RenderBars();
+            var docks=app.Docks.ToList();
+            var bodies=docks.Select(d=>d.Body).ToArray();
+            var grid=app.ExtraDocks[3];
+            var cells=grid.LayoutMap.Slots.ToArray();
+            var initialSide=app.Side.LayoutMap.Tiles.Values.ToArray();
+            var initialBottom=app.Bottom.LayoutMap.Tiles.Values.ToArray();
+            app.Save();
+            string path=Path.Combine(app.Files.Root,"settings.xml");
+            string before=File.ReadAllText(path);
+            int countScreens=0;
+            foreach(var screen in new[]{new Rect(0,0,1536,816),new Rect(0,0,1280,672),
+                new Rect(0,0,1024,720),new Rect(-800,42,800,558),new Rect(0,0,1920,500),
+                new Rect(0,0,768,1024),new Rect(0,0,3840,2112),original})
+            {
+                app.Work=screen;
+                p.RememberLayoutSize(screen.Width,screen.Height);
+                app.RenderBars();
+                var view=app.View;
+                Check(view.Layout==original && view.Scale<=1 && view.Scale>0,"unchanged reference desktop");
+                Check(docks.Select(d=>d.Body).SequenceEqual(bodies) && grid.LayoutMap.Slots.SequenceEqual(cells) &&
+                    app.Bottom.LayoutMap.Tiles.Values.SequenceEqual(initialBottom) &&
+                    app.Side.LayoutMap.Tiles.Values.SequenceEqual(initialSide),"no reflow on reconnect");
+                Check(app.Bottom.LayoutMap.ImageCenter(item)==new Point(41.5,27),"precision coordinates stable");
+                for(int i=0;i<docks.Count;i++)
+                {
+                    var d=docks[i]; var visible=d.ScreenBody;
+                    Check(screen.Contains(visible),"visible after resize "+screen+" "+d.Label);
+                    Check(!docks.Take(i).Any(b=>b.ScreenBody.IntersectsWith(visible)),"no remote overlap "+d.Label);
+                    // Native window placement rounds to physical pixel boundaries.
+                    double pixel=1/app.Dpi+.001;
+                    Check(Math.Abs(d.Left+6-visible.Left)<pixel && Math.Abs(d.Top+6-visible.Top)<pixel &&
+                        Math.Abs(d.Width-12-visible.Width)<pixel && Math.Abs(d.Height-12-visible.Height)<pixel,
+                        "window tracks scaled bounds "+d.Label+" expected "+visible+" actual "+
+                            new Rect(d.Left+6,d.Top+6,d.Width-12,d.Height-12));
+                    var root=(Border)d.Content;
+                    Check(root.LayoutTransform.Value.M11==view.Scale && root.LayoutTransform.Value.M22==view.Scale,
+                        "window scales uniformly");
+                    var relative=view.ToLayout(visible.TopLeft);
+                    Check((relative-bodies[i].TopLeft).Length<.001,"mouse coordinate mapping");
+                    if(screen==original) Check(d.Body==visible,"native size restored");
+                }
+                Check((app.Bottom.ScreenBody.TopLeft-app.Side.ScreenBody.TopLeft-
+                    (app.Bottom.Body.TopLeft-app.Side.Body.TopLeft)*view.Scale).Length<.001,"relative spacing");
+                if(countScreens++==0)
+                {
+                    Render((Border)grid.Content,grid.Width,grid.Height,"remote_grid");
+                    Render((Border)app.Side.Content,app.Side.Width,app.Side.Height,"remote_side");
+                    var canvas=(Canvas)((Border)grid.Content).Child;
+                    Check(Math.Abs(canvas.ActualWidth-(grid.Body.Width-2))<2,"grid arranged at design width");
+                    var button=FindTile(grid,grid.Items[2]);
+                    var card=(Border)grid.Content;
+                    var onCard=button.TransformToAncestor(card).Transform(new Point(button.ActualWidth/2,button.ActualHeight/2));
+                    var onScreen=VisualTreeHelper.GetTransform(card).Transform(onCard)+VisualTreeHelper.GetOffset(card);
+                    var layout=view.ToLayout(new Point(grid.Left+onScreen.X,grid.Top+onScreen.Y));
+                    var point=new Point(layout.X-grid.Body.X-1,layout.Y-grid.Body.Y-1);
+                    Check(grid.LayoutMap.CellAt(point)==8 && (point-Board.Center(cells[2])).Length<2,"scaled WPF grid hit test");
+                    app.Side.Collapse(true);
+                    Check(screen.Contains(new Rect(app.Side.Left,app.Side.Top,app.Side.Width,app.Side.Height)),"visible grip");
+                    app.Side.Collapse(false);
+                    var shelf=new Shelf(app,6,false,grid);
+                    shelf.BarPosition(); shelf.Place();
+                    Check(screen.Contains(new Rect(shelf.Left,shelf.Top,shelf.Width,shelf.Height)) && shelf.Width==408,
+                        "unscaled editor in physical work area");
+                    shelf.Close();
+                }
+            }
+            app.Save();
+            Check(before==File.ReadAllText(path),"reconnections do not alter saved layout");
+            var reload=app.Files.Read();
+            var remote=new DesktopView(reload,new Rect(0,0,1536,816));
+            Check(remote.Layout==original && Math.Abs(remote.Scale-816.0/1104)<.00001 && reload.Extras[3].Items[2].GridCell==8,
+                "relaunch from smaller work area");
+            reload.Right=true;
+            var right=new DesktopView(reload,new Rect(100,50,1600,700));
+            Check(Math.Abs(right.ToScreen(original).Right-1700)<.001,"right anchored layout");
+            foreach(var d in app.ExtraDocks) d.Close();
+            app.ExtraDocks.Clear(); app.Prefs=saved; app.Layout();
+            Console.WriteLine("12 docks on 8 work areas, WPF scaling, drag targets, editor bounds, restart and return passed");
+        }
         static bool Above(IntPtr higher,IntPtr lower)
         {
             var current=higher;
@@ -967,6 +1080,7 @@ namespace Qibian
                 TestLayoutTools(app);
                 TestGridMoves(app);
                 TestStartItems(app);
+                TestRemoteDesktop(app);
                 DesktopLayer(app);
                 Check(app.Files.Root==dir,"isolated files");
                 var pin=p.Side[1];
